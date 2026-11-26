@@ -1,33 +1,100 @@
 #include "solaredge/Network/MqttNetworkClient.h"
-#include "solaredge/Core/EstopFlag.h"
-#include "solaredge/Util/Logger.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <ctime>
+#include <iomanip>
+#include <memory>
+#include <sstream>
 #include <nlohmann/json.hpp>
+
+#include "solaredge/Core/EstopFlag.h"
+#include "solaredge/Util/JsonHelper.h"
+#include "solaredge/Util/Logger.h"
 
 using json = nlohmann::json;
 
 namespace sse::network {
 
+namespace {
+
+struct DrainDeliveryState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool completed = false;
+    bool succeeded = false;
+
+    void finish(bool ok) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            completed = true;
+            succeeded = ok;
+        }
+        cv.notify_all();
+    }
+};
+
+void OnDrainSendSuccess(void* context, MQTTAsync_successData*) {
+    auto* holder = static_cast<std::shared_ptr<DrainDeliveryState>*>(context);
+    if (holder && *holder) {
+        (*holder)->finish(true);
+    }
+    delete holder;
+}
+
+void OnDrainSendFailure(void* context, MQTTAsync_failureData*) {
+    auto* holder = static_cast<std::shared_ptr<DrainDeliveryState>*>(context);
+    if (holder && *holder) {
+        (*holder)->finish(false);
+    }
+    delete holder;
+}
+
+struct LiveFallbackContext {
+    TelemetryCache* cache = nullptr;
+    std::string topic;
+    std::string payload;
+};
+
+void OnLiveSendSuccess(void* context, MQTTAsync_successData*) {
+    delete static_cast<LiveFallbackContext*>(context);
+}
+
+void OnLiveSendFailure(void* context, MQTTAsync_failureData*) {
+    auto* ctx = static_cast<LiveFallbackContext*>(context);
+    if (ctx && ctx->cache) {
+        ctx->cache->append(ctx->topic, ctx->payload);
+    }
+    delete ctx;
+}
+
+} // namespace
+
 MqttNetworkClient::MqttNetworkClient(core::EventQueue& queue, const config::Config& config,
-                                     std::string spoolPath)
-    : queue_(queue), config_(config), spooler_(std::move(spoolPath)) {
+                                     std::string cachePathOverride)
+    : queue_(queue),
+      config_(config),
+      startTime_(std::chrono::steady_clock::now()),
+      cache_(cachePathOverride.empty() ? config_.mqtt().cachePath : std::move(cachePathOverride),
+             config_.mqtt().clientId,
+             config_.mqtt().cacheMaxBytes) {
     baseTopic_ = config_.mqtt().topicPrefix;
-    if (!baseTopic_.empty() && baseTopic_.back() == '/') {
+    while (!baseTopic_.empty() && baseTopic_.back() == '/') {
         baseTopic_.pop_back();
     }
-    commandsTopic_ = buildTopic("/commands");
 
-    std::string brokerUrl = "tcp://" + config_.mqtt().brokerHost + ":" + std::to_string(config_.mqtt().brokerPort);
-    std::string clientId = config_.mqtt().clientId;
+    const std::string scheme = config_.mqtt().useTls ? "ssl://" : "tcp://";
+    const std::string brokerUrl = scheme + config_.mqtt().brokerHost + ":" + std::to_string(config_.mqtt().brokerPort);
+    const std::string clientId = config_.mqtt().clientId;
 
     int rc = MQTTAsync_create(&client_, brokerUrl.c_str(), clientId.c_str(), MQTTCLIENT_PERSISTENCE_NONE, nullptr);
     if (rc != MQTTASYNC_SUCCESS) {
         util::Logger::Error("MqttNetworkClient", "Failed to create client, return code: " + std::to_string(rc));
+        client_ = nullptr;
+    } else {
+        MQTTAsync_setCallbacks(client_, this, onConnectionLost, onMessageArrived, nullptr);
     }
-
-    MQTTAsync_setCallbacks(client_, this, onConnectionLost, onMessageArrived, nullptr);
 }
 
 MqttNetworkClient::~MqttNetworkClient() {
@@ -41,30 +108,67 @@ MqttNetworkClient::~MqttNetworkClient() {
 void MqttNetworkClient::initialize() {
     running_.store(true);
     startDrainWorker();
+
+    if (connected_.load()) {
+        initialConnectReported_.store(true);
+        queue_.push(events::EvBootNetworkReady{});
+        return;
+    }
+
     doConnect();
 }
 
 void MqttNetworkClient::startDrainWorker() {
-    drainThread_ = std::thread(&MqttNetworkClient::drainWorkerLoop, this);
+    if (!drainThread_.joinable()) {
+        drainThread_ = std::thread(&MqttNetworkClient::drainWorkerLoop, this);
+    }
 }
 
 void MqttNetworkClient::drainWorkerLoop() {
     while (running_.load()) {
         {
             std::unique_lock<std::mutex> lock(drainMutex_);
-            drainCv_.wait(lock, [this]() {
-                return !running_.load() || drainRequested_.load();
-            });
+            if (reconnectScheduled_.load() && !connected_.load()) {
+                const auto waitDur = std::chrono::seconds(reconnectBackoffSec_);
+                drainCv_.wait_for(lock, waitDur, [this]() {
+                    return !running_.load() || drainRequested_.load() || connected_.load();
+                });
+            } else {
+                drainCv_.wait(lock, [this]() {
+                    return !running_.load() || drainRequested_.load() || reconnectScheduled_.load();
+                });
+            }
             drainRequested_.store(false);
         }
 
-        while (running_.load() && connected_.load() && spooler_.hasPending()) {
-            auto batch = spooler_.peek(25);
-            if (batch.empty()) break;
+        if (!running_.load()) {
+            break;
+        }
 
-            std::size_t sentCount = 0;
+        if (reconnectScheduled_.exchange(false) && !connected_.load()) {
+            doConnect();
+            continue;
+        }
+
+        while (running_.load() && connected_.load() && cache_.hasPending()) {
+            auto batch = cache_.peek(25);
+            if (batch.empty()) {
+                break;
+            }
+
+            std::size_t confirmedCount = 0;
             for (const auto& item : batch) {
-                if (!connected_.load() || !running_.load()) break;
+                if (!connected_.load() || !running_.load()) {
+                    break;
+                }
+
+                auto delivery = std::make_shared<DrainDeliveryState>();
+                auto* ctxHolder = new std::shared_ptr<DrainDeliveryState>(delivery);
+
+                MQTTAsync_responseOptions opts = MQTTAsync_responseOptions_initializer;
+                opts.onSuccess = OnDrainSendSuccess;
+                opts.onFailure = OnDrainSendFailure;
+                opts.context = ctxHolder;
 
                 MQTTAsync_message pubmsg = MQTTAsync_message_initializer;
                 pubmsg.payload = const_cast<void*>(static_cast<const void*>(item.payload.data()));
@@ -72,18 +176,43 @@ void MqttNetworkClient::drainWorkerLoop() {
                 pubmsg.qos = 1;
                 pubmsg.retained = 0;
 
-                int rc = MQTTAsync_sendMessage(client_, item.topic.c_str(), &pubmsg, nullptr);
-                if (rc == MQTTASYNC_SUCCESS) {
-                    sentCount++;
-                } else {
-                    util::Logger::Warn("MqttNetworkClient", "Spool flush interrupted on topic: " + item.topic);
+                int rc = MQTTAsync_sendMessage(client_, item.topic.c_str(), &pubmsg, &opts);
+                if (rc != MQTTASYNC_SUCCESS) {
+                    delete ctxHolder;
+                    util::Logger::Warn("MqttNetworkClient", "Cache flush send failed on topic: " + item.topic);
                     break;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+                // Wait for broker PUBACK before removing record from durable cache
+                bool acked = false;
+                {
+                    std::unique_lock<std::mutex> lock(delivery->mutex);
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    while (running_.load() && !delivery->completed) {
+                        if (delivery->cv.wait_until(lock, std::min(deadline,
+                                std::chrono::steady_clock::now() + std::chrono::milliseconds(100)),
+                                [&delivery]() { return delivery->completed; })) {
+                            break;
+                        }
+                        if (std::chrono::steady_clock::now() >= deadline) {
+                            break;
+                        }
+                    }
+                    acked = delivery->completed && delivery->succeeded;
+                }
+
+                if (acked) {
+                    confirmedCount++;
+                } else {
+                    util::Logger::Warn("MqttNetworkClient", "Broker PUBACK not received for cached record; stopping drain");
+                    break;
+                }
             }
 
-            spooler_.commitDrained(sentCount);
-            if (sentCount < batch.size()) {
+            if (confirmedCount > 0) {
+                cache_.commitDrained(confirmedCount);
+            }
+            if (confirmedCount < batch.size()) {
                 break;
             }
         }
@@ -91,45 +220,83 @@ void MqttNetworkClient::drainWorkerLoop() {
 }
 
 void MqttNetworkClient::doConnect() {
-    if (!running_.load() || !client_) return;
+    if (!running_.load() || !client_) {
+        return;
+    }
 
     util::Logger::Info("MqttNetworkClient", "Attempting connection to " + config_.mqtt().brokerHost +
                                                 ":" + std::to_string(config_.mqtt().brokerPort));
 
     MQTTAsync_connectOptions connOpts = MQTTAsync_connectOptions_initializer;
-    connOpts.keepAliveInterval = 20;
+    connOpts.keepAliveInterval = config_.mqtt().keepaliveSec;
     connOpts.cleansession = 1;
+    connOpts.automaticReconnect = 1;
+    connOpts.minRetryInterval = 1;
+    connOpts.maxRetryInterval = 30;
     connOpts.onSuccess = onConnectSuccess;
     connOpts.onFailure = onConnectFailure;
     connOpts.context = this;
+
+    MQTTAsync_SSLOptions sslOpts = MQTTAsync_SSLOptions_initializer;
+    if (config_.mqtt().useTls) {
+        if (!config_.mqtt().caCertPath.empty()) {
+            sslOpts.trustStore = config_.mqtt().caCertPath.c_str();
+        }
+        if (!config_.mqtt().clientCertPath.empty()) {
+            sslOpts.keyStore = config_.mqtt().clientCertPath.c_str();
+        }
+        if (!config_.mqtt().clientKeyPath.empty()) {
+            sslOpts.privateKey = config_.mqtt().clientKeyPath.c_str();
+        }
+        sslOpts.enableServerCertAuth = config_.mqtt().caCertPath.empty() ? 0 : 1;
+        connOpts.ssl = &sslOpts;
+    }
 
     int rc = MQTTAsync_connect(client_, &connOpts);
     if (rc != MQTTASYNC_SUCCESS) {
         util::Logger::Error("MqttNetworkClient", "Failed to start connect, return code: " + std::to_string(rc));
         connected_.store(false);
-        queue_.push(events::EvNetworkLost{});
+        reconnectScheduled_.store(true);
+        drainCv_.notify_one();
     }
 }
 
-void MqttNetworkClient::subscribeCommands() {
-    if (!client_ || !connected_.load()) return;
+void MqttNetworkClient::subscribeRoutes() {
+    if (!client_ || !connected_.load()) {
+        return;
+    }
 
-    MQTTAsync_responseOptions subOpts = MQTTAsync_responseOptions_initializer;
-    int rc = MQTTAsync_subscribe(client_, commandsTopic_.c_str(), 1, &subOpts);
-    if (rc != MQTTASYNC_SUCCESS) {
-        util::Logger::Error("MqttNetworkClient", "Failed to subscribe to commands topic: " + commandsTopic_ +
-                                                     ", rc=" + std::to_string(rc));
-    } else {
-        util::Logger::Info("MqttNetworkClient", "Subscribed to commands topic: " + commandsTopic_);
+    for (const auto& route : config_.mqtt().routes) {
+        const std::string fullTopic = buildTopic(route.topic);
+        const int qos = (route.action == "ABORT") ? 2 : 1;
+        MQTTAsync_responseOptions subOpts = MQTTAsync_responseOptions_initializer;
+        int rc = MQTTAsync_subscribe(client_, fullTopic.c_str(), qos, &subOpts);
+        if (rc != MQTTASYNC_SUCCESS) {
+            util::Logger::Error("MqttNetworkClient", "Failed to subscribe to route '" + fullTopic +
+                                                         "', rc=" + std::to_string(rc));
+        } else {
+            util::Logger::Info("MqttNetworkClient", "Subscribed to route: " + fullTopic + " (QoS " +
+                                                        std::to_string(qos) + ")");
+        }
     }
 }
 
 void MqttNetworkClient::onConnectSuccess(void* context, MQTTAsync_successData*) {
     auto* client = static_cast<MqttNetworkClient*>(context);
+    if (!client) return;
+
     util::Logger::Info("MqttNetworkClient", "Connected successfully.");
     client->connected_.store(true);
-    client->queue_.push(events::EvNetworkRestored{});
-    client->subscribeCommands();
+    client->reconnectBackoffSec_ = 2;
+    client->reconnectScheduled_.store(false);
+
+    if (!client->initialConnectReported_.exchange(true)) {
+        client->queue_.push(events::EvBootNetworkReady{});
+    } else {
+        client->queue_.push(events::EvNetworkRestored{});
+    }
+
+    client->subscribeRoutes();
 
     {
         std::lock_guard<std::mutex> lock(client->drainMutex_);
@@ -140,13 +307,22 @@ void MqttNetworkClient::onConnectSuccess(void* context, MQTTAsync_successData*) 
 
 void MqttNetworkClient::onConnectFailure(void* context, MQTTAsync_failureData* response) {
     auto* client = static_cast<MqttNetworkClient*>(context);
+    if (!client) return;
+
     util::Logger::Error("MqttNetworkClient", "Connect failed, rc: " + std::to_string(response ? response->code : -1));
     client->connected_.store(false);
-    client->queue_.push(events::EvNetworkLost{});
+
+    if (client->running_.load()) {
+        client->reconnectScheduled_.store(true);
+        client->reconnectBackoffSec_ = std::min(client->reconnectBackoffSec_ * 2, 30);
+        client->drainCv_.notify_one();
+    }
 }
 
 void MqttNetworkClient::onConnectionLost(void* context, char* cause) {
     auto* client = static_cast<MqttNetworkClient*>(context);
+    if (!client) return;
+
     util::Logger::Warn("MqttNetworkClient", std::string("Connection lost: ") + (cause ? cause : "unknown"));
     client->connected_.store(false);
     client->queue_.push(events::EvNetworkLost{});
@@ -155,32 +331,48 @@ void MqttNetworkClient::onConnectionLost(void* context, char* cause) {
 int MqttNetworkClient::onMessageArrived(void* context, char* topicName, int topicLen, MQTTAsync_message* message) {
     auto* client = static_cast<MqttNetworkClient*>(context);
     std::string topic(topicName, topicLen > 0 ? static_cast<std::size_t>(topicLen) : std::strlen(topicName));
-    std::string payload(static_cast<char*>(message->payload), static_cast<std::size_t>(message->payloadlen));
+    std::string payload;
+    if (message && message->payload && message->payloadlen > 0) {
+        payload.assign(static_cast<char*>(message->payload), static_cast<std::size_t>(message->payloadlen));
+    }
 
     MQTTAsync_freeMessage(&message);
     MQTTAsync_free(topicName);
 
-    if (client && topic == client->commandsTopic_) {
-        client->handleInboundCommand(payload);
+    if (client) {
+        client->handleInboundMessage(topic, payload);
     }
     return 1;
 }
 
+void MqttNetworkClient::handleInboundMessage(const std::string& topic, const std::string& payload) {
+    for (const auto& route : config_.mqtt().routes) {
+        if (topic == buildTopic(route.topic) || topic == route.topic) {
+            dispatchAction(route.action, payload);
+            return;
+        }
+    }
+
+    if (topic == buildTopic("commands")) {
+        handleInboundCommand(payload);
+        return;
+    }
+
+    util::Logger::Warn("MqttNetworkClient", "Received message on unmapped topic: " + topic);
+}
+
 void MqttNetworkClient::handleInboundCommand(const std::string& payload) {
     try {
-        auto j = json::parse(payload);
-        std::string cmd = j.value("command", "");
-        if (cmd == "START_CYCLE") {
-            util::Logger::Info("MqttNetworkClient", "Received cloud command: START_CYCLE");
-            queue_.push(events::EvStart{});
-        } else if (cmd == "EMERGENCY_HALT") {
-            util::Logger::Warn("MqttNetworkClient", "Received cloud command: EMERGENCY_HALT");
-            core::g_estop_flag.store(true, std::memory_order_release);
-            queue_.push(events::EvEmergencyStop{{}, "cloud_remote_halt"});
-        } else if (cmd == "CLEAR_FAULT") {
-            util::Logger::Info("MqttNetworkClient", "Received cloud command: CLEAR_FAULT");
-            core::g_estop_flag.store(false, std::memory_order_release);
-            queue_.push(events::EvEmergencyCleared{});
+        json j = payload.empty() ? json::object() : json::parse(payload);
+        const std::string cmd = util::JsonHelper::ExtractField<std::string>(
+            j, {"/command", "/action", "/cmd", "/data/command"}, "");
+
+        if (cmd == "START_CYCLE" || cmd == "START") {
+            dispatchAction("START", payload);
+        } else if (cmd == "EMERGENCY_HALT" || cmd == "ABORT") {
+            dispatchAction("ABORT", payload);
+        } else if (cmd == "CLEAR_FAULT" || cmd == "RESET") {
+            dispatchAction("RESET", payload);
         } else {
             util::Logger::Warn("MqttNetworkClient", "Unknown cloud command ignored: " + cmd);
         }
@@ -189,11 +381,46 @@ void MqttNetworkClient::handleInboundCommand(const std::string& payload) {
     }
 }
 
+void MqttNetworkClient::dispatchAction(const std::string& action, const std::string& payload) {
+    json j = json::object();
+    if (!payload.empty()) {
+        try {
+            j = json::parse(payload);
+        } catch (const std::exception& e) {
+            util::Logger::Error("MqttNetworkClient", "Malformed cloud action JSON: " + std::string(e.what()));
+            return;
+        }
+    }
+
+    if (action == "START") {
+        const int startSector = util::JsonHelper::ExtractField<int>(
+            j, {"/start_sector", "/sector_id", "/sectorId", "/sector", "/data/start_sector"}, 0);
+        util::Logger::Info("MqttNetworkClient", "Received cloud START (start_sector=" +
+                                                    std::to_string(startSector) + ")");
+        queue_.push(events::EvStart{});
+    } else if (action == "ABORT") {
+        const std::string reason = util::JsonHelper::ExtractField<std::string>(
+            j, {"/reason", "/data/reason", "/args/reason"}, "cloud_remote_halt");
+        util::Logger::Warn("MqttNetworkClient", "Received cloud ABORT (" + reason + ")");
+        core::g_estop_flag.store(true, std::memory_order_release);
+        queue_.push(events::EvEmergencyStop{{}, reason});
+    } else if (action == "RESET") {
+        const std::string clearReason = util::JsonHelper::ExtractField<std::string>(
+            j, {"/clear_reason", "/reason", "/data/clear_reason"}, "cloud_reset");
+        util::Logger::Info("MqttNetworkClient", "Received cloud RESET (" + clearReason + ")");
+        // Do NOT clear g_estop_flag directly here; Boot_Init clears it only on valid Error -> Boot_Init recovery.
+        queue_.push(events::EvEmergencyCleared{});
+    } else {
+        util::Logger::Warn("MqttNetworkClient", "Unknown route action ignored: " + action);
+    }
+}
+
 void MqttNetworkClient::shutdown() {
     if (running_.exchange(false)) {
         {
             std::lock_guard<std::mutex> lock(drainMutex_);
             drainRequested_.store(false);
+            reconnectScheduled_.store(false);
         }
         drainCv_.notify_all();
         if (drainThread_.joinable()) {
@@ -202,6 +429,7 @@ void MqttNetworkClient::shutdown() {
 
         if (client_ && connected_.load()) {
             MQTTAsync_disconnectOptions discOpts = MQTTAsync_disconnectOptions_initializer;
+            discOpts.timeout = 1000;
             MQTTAsync_disconnect(client_, &discOpts);
         }
         connected_.store(false);
@@ -214,35 +442,74 @@ bool MqttNetworkClient::isConnected() const {
 }
 
 std::string MqttNetworkClient::buildTopic(const std::string& suffix) const {
-    return baseTopic_ + suffix;
+    if (suffix.empty()) {
+        return baseTopic_;
+    }
+    if (suffix.front() == '/') {
+        return baseTopic_ + suffix;
+    }
+    return baseTopic_ + "/" + suffix;
+}
+
+std::string MqttNetworkClient::resolveTelemetryTopic(const std::string& key, const std::string& defaultSuffix) const {
+    auto it = config_.mqtt().telemetryTopics.find(key);
+    if (it != config_.mqtt().telemetryTopics.end() && !it->second.empty()) {
+        return it->second;
+    }
+    return defaultSuffix;
 }
 
 long long MqttNetworkClient::getTimestampMs() const {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+std::string MqttNetworkClient::formatIsoTimestampNow() {
+    const auto now = std::chrono::system_clock::now();
+    const auto t = std::chrono::system_clock::to_time_t(now);
+    std::tm tmUtc{};
+    gmtime_r(&t, &tmUtc);
+    std::ostringstream oss;
+    oss << std::put_time(&tmUtc, "%Y-%m-%dT%H:%M:%SZ");
+    return oss.str();
+}
+
+long long MqttNetworkClient::getUptimeSec() const {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::steady_clock::now() - startTime_)
+        .count();
 }
 
 void MqttNetworkClient::publishJson(const std::string& topicSuffix, const std::string& jsonPayload) {
-    std::string fullTopic = buildTopic(topicSuffix);
+    const std::string fullTopic = buildTopic(topicSuffix);
 
     if (!connected_.load() || !client_) {
-        util::Logger::Warn("MqttNetworkClient", "Offline: spooling telemetry to disk for " + fullTopic);
-        spooler_.spool(fullTopic, jsonPayload);
+        util::Logger::Warn("MqttNetworkClient", "Offline: persisting telemetry to cache for " + fullTopic);
+        cache_.append(fullTopic, jsonPayload);
         return;
     }
 
+    const std::string enrichedPayload = cache_.enrichPayload(jsonPayload);
+
+    auto* fallbackCtx = new LiveFallbackContext{&cache_, fullTopic, enrichedPayload};
+    MQTTAsync_responseOptions opts = MQTTAsync_responseOptions_initializer;
+    opts.onSuccess = OnLiveSendSuccess;
+    opts.onFailure = OnLiveSendFailure;
+    opts.context = fallbackCtx;
+
     MQTTAsync_message pubmsg = MQTTAsync_message_initializer;
-    pubmsg.payload = const_cast<void*>(static_cast<const void*>(jsonPayload.data()));
-    pubmsg.payloadlen = static_cast<int>(jsonPayload.length());
-    pubmsg.qos = 0;
+    pubmsg.payload = const_cast<void*>(static_cast<const void*>(enrichedPayload.data()));
+    pubmsg.payloadlen = static_cast<int>(enrichedPayload.length());
+    pubmsg.qos = 1;
     pubmsg.retained = 0;
 
-    MQTTAsync_responseOptions opts = MQTTAsync_responseOptions_initializer;
     int rc = MQTTAsync_sendMessage(client_, fullTopic.c_str(), &pubmsg, &opts);
     if (rc != MQTTASYNC_SUCCESS) {
+        delete fallbackCtx;
         util::Logger::Warn("MqttNetworkClient", "Failed to send message on " + fullTopic +
-                                                    " (rc=" + std::to_string(rc) + "), spooling to disk");
-        spooler_.spool(fullTopic, jsonPayload);
+                                                    " (rc=" + std::to_string(rc) + "), caching to disk");
+        cache_.append(fullTopic, enrichedPayload);
     } else {
         util::Logger::Debug("MqttNetworkClient", "Published to " + fullTopic);
     }
@@ -250,40 +517,69 @@ void MqttNetworkClient::publishJson(const std::string& topicSuffix, const std::s
 
 void MqttNetworkClient::publishStatus(const std::string& state, int sector) {
     json j = {
-        {"timestamp_ms", getTimestampMs()},
-        {"fsm_state", state},
+        {"device_id", config_.mqtt().clientId},
+        {"state", state},
         {"current_sector", sector},
-        {"network_status", isConnected() ? "online" : "offline"}
+        {"total_sectors", config_.system().totalSectors},
+        {"estop_latched", core::IsEstopActive()},
+        {"uptime_sec", getUptimeSec()},
+        {"network_status", isConnected() ? "online" : "offline"},
+        {"timestamp", formatIsoTimestampNow()},
+        {"timestamp_ms", getTimestampMs()}
     };
-    publishJson("/telemetry/status", j.dump());
+    publishJson(resolveTelemetryTopic("status", "telemetry/status"), j.dump());
 }
 
 void MqttNetworkClient::publishDetection(int sector, const std::string& type, float conf, float cameraMs, float infMs) {
     json j = {
+        {"device_id", config_.mqtt().clientId},
+        {"timestamp", formatIsoTimestampNow()},
         {"timestamp_ms", getTimestampMs()},
-        {"sector", sector},
+        {"sector_id", sector},
         {"debris_type", type},
-        {"confidence_score", conf},
+        {"confidence", conf},
         {"profiling", {
             {"camera_capture_ms", cameraMs},
             {"inference_time_ms", infMs}
         }}
     };
-    publishJson("/telemetry/detections", j.dump());
+    publishJson(resolveTelemetryTopic("detections", "telemetry/detections"), j.dump());
+}
+
+void MqttNetworkClient::publishCleanResult(int sectorId, bool debrisDetected, const std::string& debrisType,
+                                           float confidence, const std::string& actionTaken,
+                                           long long durationMs, bool success) {
+    json j = {
+        {"device_id", config_.mqtt().clientId},
+        {"sector_id", sectorId},
+        {"debris_detected", debrisDetected},
+        {"debris_type", debrisType},
+        {"confidence", confidence},
+        {"action_taken", actionTaken},
+        {"duration_ms", durationMs},
+        {"success", success},
+        {"timestamp", formatIsoTimestampNow()},
+        {"timestamp_ms", getTimestampMs()}
+    };
+    publishJson(resolveTelemetryTopic("clean_result", "telemetry/clean_result"), j.dump());
 }
 
 void MqttNetworkClient::publishHealth(float cpuTemp, int ramMb) {
     json j = {
+        {"device_id", config_.mqtt().clientId},
+        {"timestamp", formatIsoTimestampNow()},
         {"timestamp_ms", getTimestampMs()},
         {"cpu_temp_c", cpuTemp},
         {"ram_usage_mb", ramMb},
-        {"uptime_s", 0}
+        {"uptime_sec", getUptimeSec()}
     };
-    publishJson("/telemetry/health", j.dump());
+    publishJson(resolveTelemetryTopic("health", "telemetry/health"), j.dump());
 }
 
 void MqttNetworkClient::publishCycleSummary(float duration, float pumpUptime, int sectors, int bird, int dust, int leaf, float avgInf) {
     json j = {
+        {"device_id", config_.mqtt().clientId},
+        {"timestamp", formatIsoTimestampNow()},
         {"timestamp_ms", getTimestampMs()},
         {"total_duration_s", duration},
         {"water_pump_uptime_s", pumpUptime},
@@ -295,17 +591,19 @@ void MqttNetworkClient::publishCycleSummary(float duration, float pumpUptime, in
         }},
         {"average_inference_time_ms", avgInf}
     };
-    publishJson("/telemetry/cycle_summary", j.dump());
+    publishJson(resolveTelemetryTopic("cycle_summary", "telemetry/cycle_summary"), j.dump());
 }
 
 void MqttNetworkClient::publishAlert(const std::string& severity, const std::string& code, const std::string& reason) {
     json j = {
-        {"timestamp_ms", getTimestampMs()},
+        {"device_id", config_.mqtt().clientId},
+        {"alert_type", code},
         {"severity", severity},
-        {"fault_code", code},
-        {"reason", reason}
+        {"reason", reason},
+        {"timestamp", formatIsoTimestampNow()},
+        {"timestamp_ms", getTimestampMs()}
     };
-    publishJson("/telemetry/alerts", j.dump());
+    publishJson(resolveTelemetryTopic("alert", "telemetry/alert"), j.dump());
 }
 
 } // namespace sse::network
