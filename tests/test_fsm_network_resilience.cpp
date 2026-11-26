@@ -70,3 +70,30 @@ TEST_CASE("Network loss then restore before cycle completion still ends in Idle"
 
     CHECK(EdgeStateMachine::is_in_state<Idle>());
 }
+
+TEST_CASE("Offline boot keeps networkAvailable false so offline cleaning returns to Offline_Idle", "[fsm][network]") {
+    sse::testutil::ResetFsmForTest(/*totalSectors=*/1);
+    EdgeStateMachine::dispatch(EvBootHardwareReady{});
+    EdgeStateMachine::dispatch(EvBootVisionReady{});
+    REQUIRE(EdgeStateMachine::is_in_state<Offline_Idle>());
+
+    EdgeStateMachine::dispatch(EvStart{});
+    REQUIRE(EdgeStateMachine::is_in_state<Inspection>());
+    EdgeStateMachine::dispatch(EvSectorClear{{}, 0});
+
+    CHECK(EdgeStateMachine::is_in_state<Offline_Idle>());
+}
+
+TEST_CASE("EvBootNetworkReady arriving mid-cycle after offline boot completes into Idle", "[fsm][network]") {
+    sse::testutil::ResetFsmForTest(/*totalSectors=*/1);
+    EdgeStateMachine::dispatch(EvBootHardwareReady{});
+    EdgeStateMachine::dispatch(EvBootVisionReady{});
+    REQUIRE(EdgeStateMachine::is_in_state<Offline_Idle>());
+
+    EdgeStateMachine::dispatch(EvStart{});
+    REQUIRE(EdgeStateMachine::is_in_state<Inspection>());
+
+    EdgeStateMachine::dispatch(EvBootNetworkReady{});
+    EdgeStateMachine::dispatch(EvSectorClear{{}, 0});
+    CHECK(EdgeStateMachine::is_in_state<Idle>());
+}

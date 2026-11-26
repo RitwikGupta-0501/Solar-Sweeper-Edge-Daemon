@@ -23,7 +23,10 @@ def run_serial_mode_test(mode: str):
             "boot_max_retries": 3,
         },
         "mock": {
-            "enabled": False,
+            "enabled": True,
+            "hardware_driver": False,
+            "network_client": False,
+            "vision_engine": True,
             "hardware_fault_injection": False,
             "network_start_offline": False,
             "vision_cycle_ms": 50,
@@ -121,6 +124,51 @@ def run_serial_mode_test(mode: str):
         else:
             assert b"\x02" in buf or b"\x01" in buf, f"Expected 0x02/0x01, got {buf!r}"
             os.write(master_fd, b"\xD0")
+
+        time.sleep(0.2)
+        # Drain SafePark halt emitted on Idle/Offline_Idle entry after cycle completion
+        while True:
+            r, _, _ = select.select([master_fd], [], [], 0.2)
+            if r:
+                os.read(master_fd, 1024)
+            else:
+                break
+
+        # Trigger hardware E-Stop over serial and verify halt + estop-clear boot recovery
+        if mode == "ascii_line":
+            os.write(master_fd, b"E limit_switch\n")
+        else:
+            os.write(master_fd, b"\xE1")
+
+        buf = b""
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            r, _, _ = select.select([master_fd], [], [], 0.2)
+            if r:
+                buf += os.read(master_fd, 1024)
+                if (mode == "ascii_line" and b"H\n" in buf) or (mode == "single_byte" and b"\xFF" in buf):
+                    break
+        if mode == "ascii_line":
+            assert b"H\n" in buf, f"Expected H\\n halt on E-Stop, got {buf!r}"
+        else:
+            assert b"\xFF" in buf, f"Expected 0xFF halt on E-Stop, got {buf!r}"
+
+        daemon.stdin.write("estop-clear\n")
+        daemon.stdin.flush()
+        ping2 = b""
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            r, _, _ = select.select([master_fd], [], [], 0.2)
+            if r:
+                ping2 += os.read(master_fd, 64)
+                if (mode == "ascii_line" and b"P\n" in ping2) or (mode == "single_byte" and b"\x00" in ping2):
+                    break
+        if mode == "ascii_line":
+            assert b"P\n" in ping2, f"Expected recovery P\\n ping, got {ping2!r}"
+            os.write(master_fd, b"R\n")
+        else:
+            assert b"\x00" in ping2, f"Expected recovery 0x00 ping, got {ping2!r}"
+            os.write(master_fd, b"\xA0")
 
         time.sleep(0.2)
 

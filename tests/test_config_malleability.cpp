@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
+#include <filesystem>
 #include <fstream>
 #include <unistd.h>
 
@@ -96,7 +97,9 @@ TEST_CASE("Config loads malleable serial and vision tables", "[malleability]") {
     })";
 
     // Write temporary config file to test loading
-    const std::string tmpPath = "/tmp/test_malleable_config.json";
+    const std::string tmpPath = (std::filesystem::temp_directory_path() /
+                                 ("test_malleable_config_" + std::to_string(::getpid()) + ".json"))
+                                    .string();
     {
         std::ofstream out(tmpPath);
         out << customConfigJson;
@@ -111,7 +114,8 @@ TEST_CASE("Config loads malleable serial and vision tables", "[malleability]") {
     CHECK(cfg.serial().commands.ping == 0x05);
     CHECK(cfg.serial().baudRate == 57600);
 
-    // Verify custom interrupt lookup
+    // Explicit serial.interrupts replaces built-in defaults cleanly
+    CHECK(cfg.serial().interrupts.size() == 2);
     REQUIRE(cfg.serial().interrupts.find(0x33) != cfg.serial().interrupts.end());
     CHECK(cfg.serial().interrupts.at(0x33).eventType == "estop");
     CHECK(cfg.serial().interrupts.at(0x33).reason == "laser_tripwire");
@@ -119,7 +123,8 @@ TEST_CASE("Config loads malleable serial and vision tables", "[malleability]") {
     REQUIRE(cfg.serial().interrupts.find(0x77) != cfg.serial().interrupts.end());
     CHECK(cfg.serial().interrupts.at(0x77).eventType == "clean_complete");
 
-    // Verify vision class lookup
+    // Explicit vision.class_map replaces built-in defaults cleanly
+    CHECK(cfg.vision().classMap.size() == 2);
     REQUIRE(cfg.vision().classMap.find(0) != cfg.vision().classMap.end());
     CHECK(cfg.vision().classMap.at(0).name == "sand");
     CHECK(cfg.vision().classMap.at(0).action == "dry_clean");

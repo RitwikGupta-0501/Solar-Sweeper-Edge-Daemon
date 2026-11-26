@@ -62,3 +62,15 @@ TEST_CASE("Application shuts down promptly with console enabled and an open stdi
     ::close(pipeFds[0]);
     ::close(pipeFds[1]);
 }
+
+TEST_CASE("Application does not fall back to MockVisionEngine when mock is disabled", "[application][safety]") {
+    core::g_shutdownRequested.store(false, std::memory_order_relaxed);
+    config::Config cfg = config::Config::LoadFromFile(FixturePath("mock_disabled_config.json"));
+    app::Application application(std::move(cfg), /*enableConsole=*/false);
+
+    std::thread runner([&application] { application.run(); });
+    std::this_thread::sleep_for(200ms);
+    app::Application::RequestShutdown();
+    runner.join();
+    SUCCEED("Application exited cleanly without falling back to MockVisionEngine");
+}

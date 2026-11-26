@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <filesystem>
 #include <fstream>
 #include <unistd.h>
 
@@ -57,7 +58,9 @@ TEST_CASE("Config tolerates unknown fields in mqtt/serial/vision sections", "[co
 }
 
 TEST_CASE("Config validates protocol_mode, ports, thresholds, and camera_device derivation", "[config]") {
-    const std::string tmpPath = "/tmp/test_config_validation.json";
+    const std::string tmpPath = (std::filesystem::temp_directory_path() /
+                                 ("test_config_validation_" + std::to_string(::getpid()) + ".json"))
+                                    .string();
     auto writeAndLoad = [&](const std::string& content) {
         std::ofstream out(tmpPath);
         out << content;
@@ -65,14 +68,15 @@ TEST_CASE("Config validates protocol_mode, ports, thresholds, and camera_device 
         return Config::LoadFromFile(tmpPath);
     };
 
-    // Valid derivation of camera_device from camera_index
+    // Valid derivation of camera_device from camera_index and optional clean_timeout_ms
     const Config derived = writeAndLoad(R"({
-      "system": {"log_level":"info","total_sectors":2,"queue_capacity_hint":32,"boot_timeout_ms":500,"boot_max_retries":1},
+      "system": {"log_level":"info","total_sectors":2,"queue_capacity_hint":32,"boot_timeout_ms":500,"boot_max_retries":1,"clean_timeout_ms":8000},
       "mock": {"enabled":true,"vision_cycle_ms":10,"cleaning_duration_ms":10},
       "mqtt": {"broker_port":1883,"keepalive_sec":10},
       "serial": {"protocol_mode":"ascii_line","baud_rate":115200,"timeout_ms":200},
       "vision": {"camera_index":2}
     })");
+    CHECK(derived.system().cleanTimeoutMs == 8000);
     CHECK(derived.serial().protocolMode == "ascii_line");
     CHECK(derived.vision().cameraDevice == "/dev/video2");
     CHECK(derived.mqtt().routes.size() == 3);
@@ -110,6 +114,33 @@ TEST_CASE("Config validates protocol_mode, ports, thresholds, and camera_device 
       "mock": {"enabled":true,"vision_cycle_ms":10,"cleaning_duration_ms":10},
       "mqtt": {},
       "serial": {"interrupts": {"not_hex": {"event":"estop"}}},
+      "vision": {}
+    })"), ConfigError);
+
+    // Type mismatches must throw ConfigError, not raw nlohmann::json::type_error
+    CHECK_THROWS_AS(writeAndLoad(R"({
+      "system": {"log_level":"info","total_sectors":2,"queue_capacity_hint":32,"boot_timeout_ms":500,"boot_max_retries":1},
+      "mock": {"enabled":true,"vision_cycle_ms":10,"cleaning_duration_ms":10},
+      "mqtt": {"broker_host": 12345},
+      "serial": {},
+      "vision": {}
+    })"), ConfigError);
+
+    // Mutual TLS requires paired client_cert_path and client_key_path
+    CHECK_THROWS_AS(writeAndLoad(R"({
+      "system": {"log_level":"info","total_sectors":2,"queue_capacity_hint":32,"boot_timeout_ms":500,"boot_max_retries":1},
+      "mock": {"enabled":true,"vision_cycle_ms":10,"cleaning_duration_ms":10},
+      "mqtt": {"use_tls": true, "client_cert_path": "/etc/ssl/client.pem"},
+      "serial": {},
+      "vision": {}
+    })"), ConfigError);
+
+    // Invalid clean_timeout_ms
+    CHECK_THROWS_AS(writeAndLoad(R"({
+      "system": {"log_level":"info","total_sectors":2,"queue_capacity_hint":32,"boot_timeout_ms":500,"boot_max_retries":1,"clean_timeout_ms":0},
+      "mock": {"enabled":true,"vision_cycle_ms":10,"cleaning_duration_ms":10},
+      "mqtt": {},
+      "serial": {},
       "vision": {}
     })"), ConfigError);
 

@@ -8,8 +8,10 @@
 #include "solaredge/Network/TelemetryCache.h"
 
 TEST_CASE("TelemetryCache persists and drains offline telemetry records with fdatasync & sequence tracking", "[telemetry]") {
-    const std::string tmpCachePath = "/tmp/test_telemetry_cache_dir/cache.jsonl";
-    std::filesystem::remove_all("/tmp/test_telemetry_cache_dir");
+    const auto tmpDir = std::filesystem::temp_directory_path() /
+                        ("test_telemetry_cache_dir_" + std::to_string(::getpid()));
+    const std::string tmpCachePath = (tmpDir / "cache.jsonl").string();
+    std::filesystem::remove_all(tmpDir);
 
     {
         sse::network::TelemetryCache cache(tmpCachePath, "robot01");
@@ -56,11 +58,13 @@ TEST_CASE("TelemetryCache persists and drains offline telemetry records with fda
         CHECK(cache.readAll().empty());
     }
 
-    std::filesystem::remove_all("/tmp/test_telemetry_cache_dir");
+    std::filesystem::remove_all(tmpDir);
 }
 
 TEST_CASE("TelemetryCache supports peek, commitDrained with blank lines, and max size bounds", "[telemetry]") {
-    const std::string tmpCachePath = "/tmp/test_telemetry_cache_batch.jsonl";
+    const std::string tmpCachePath = (std::filesystem::temp_directory_path() /
+                                      ("test_telemetry_cache_batch_" + std::to_string(::getpid()) + ".jsonl"))
+                                         .string();
     std::filesystem::remove(tmpCachePath);
 
     SECTION("peek and commitDrained ignore blank lines consistently") {
@@ -88,11 +92,32 @@ TEST_CASE("TelemetryCache supports peek, commitDrained with blank lines, and max
         CHECK_FALSE(cache.hasPending());
     }
 
-    SECTION("enforces maxSizeBytes") {
-        sse::network::TelemetryCache tiny(tmpCachePath, "robot01", 250);
-        REQUIRE(tiny.append("t/1", "{\"k\":1}"));
-        CHECK_FALSE(tiny.append("t/2", "{\"payload\":\"" + std::string(300, 'x') + "\"}"));
+    SECTION("enforces maxSizeBytes for normal records while evicting old status for critical alerts") {
+        sse::network::TelemetryCache tiny(tmpCachePath, "robot01", 550);
+        REQUIRE(tiny.append("t/telemetry/status", "{\"k\":1}"));
+        CHECK_FALSE(tiny.append("t/telemetry/status", "{\"payload\":\"" + std::string(420, 'x') + "\"}"));
         CHECK(tiny.count() == 1);
+
+        // Add another normal status (~490 bytes total) then verify critical alert evicts oldest non-alert
+        REQUIRE(tiny.append("t/telemetry/status", "{\"k\":2}"));
+        CHECK_FALSE(tiny.append("t/telemetry/status", "{\"k\":3}"));
+        REQUIRE(tiny.append("t/telemetry/alert", "{\"alert_type\":\"ESTOP\"}", /*isCritical=*/true));
+        auto records = tiny.readAll();
+        REQUIRE(records.size() == 2);
+        CHECK(records.front().topic == "t/telemetry/status");
+        CHECK(records.back().topic == "t/telemetry/alert");
+    }
+
+    SECTION("appendPreEnriched preserves sequence ID without creating gaps") {
+        sse::network::TelemetryCache cache(tmpCachePath, "robot01");
+        const std::string enriched1 = cache.enrichPayload("{\"k\":1}");
+        REQUIRE(cache.appendPreEnriched("t/1", enriched1));
+        REQUIRE(cache.append("t/2", "{\"k\":2}"));
+
+        auto records = cache.readAll();
+        REQUIRE(records.size() == 2);
+        CHECK(records[0].sequenceId == 1);
+        CHECK(records[1].sequenceId == 2);
     }
 
     std::filesystem::remove(tmpCachePath);

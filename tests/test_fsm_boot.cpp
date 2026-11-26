@@ -7,6 +7,7 @@
 #include "solaredge/Core/Events.h"
 #include "solaredge/Core/States.h"
 #include "solaredge/Interfaces/IHardwareDriver.h"
+#include "solaredge/Interfaces/INetworkClient.h"
 #include "solaredge/Interfaces/IVisionEngine.h"
 
 using namespace sse::core;
@@ -103,4 +104,51 @@ TEST_CASE("Boot_Init retries vision on EvBootVisionFailed and enforces boot_time
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     EdgeStateMachine::dispatch(EvTick{});
     CHECK(EdgeStateMachine::is_in_state<Hardware_Fault>());
+}
+
+TEST_CASE("EvEmergencyStop during Boot_Init transitions immediately to Error", "[fsm][boot][estop]") {
+    ResetFsmForTest();
+    REQUIRE(EdgeStateMachine::is_in_state<Boot_Init>());
+
+    EdgeStateMachine::dispatch(EvEmergencyStop{{}, "boot_estop"});
+    CHECK(EdgeStateMachine::is_in_state<Error>());
+}
+
+TEST_CASE("Hardware_Fault parks actuators on entry and continues publishing periodic heartbeats", "[fsm][boot]") {
+    struct SpyHardware : sse::iface::IHardwareDriver {
+        int stopCalls = 0;
+        void requestSelfTest() override {}
+        void beginDryClean(int) override {}
+        void beginWetClean(int) override {}
+        void stopActuators() override { stopCalls++; }
+        void emergencyHalt() override {}
+        void shutdown() override {}
+    };
+    struct SpyNetwork : sse::iface::INetworkClient {
+        int statusCalls = 0;
+        int healthCalls = 0;
+        void initialize() override {}
+        void publishStatus(const std::string&, int) override { statusCalls++; }
+        void publishDetection(int, const std::string&, float, float, float, int, float, float, int) override {}
+        void publishCleanResult(int, bool, const std::string&, float, const std::string&, long long, bool) override {}
+        void publishHealth(float, int) override { healthCalls++; }
+        void publishCycleSummary(float, float, int, int, int, int, float) override {}
+        void publishAlert(const std::string&, const std::string&, const std::string&) override {}
+        bool isConnected() const override { return true; }
+        void shutdown() override {}
+    };
+
+    SpyHardware hw;
+    SpyNetwork net;
+    sse::core::g_estop_flag.store(false, std::memory_order_release);
+    EdgeStateMachine::ResetContextForTesting();
+    EdgeStateMachine::SetContext(&hw, &net, nullptr, nullptr, 2, /*bootMaxRetries=*/0);
+    EdgeStateMachine::start();
+
+    EdgeStateMachine::dispatch(EvBootHardwareFailed{{}, "fatal"});
+    REQUIRE(EdgeStateMachine::is_in_state<Hardware_Fault>());
+    CHECK(hw.stopCalls == 1);
+
+    EdgeStateMachine::dispatch(EvTick{});
+    CHECK(net.healthCalls == 1);
 }

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <termios.h>
 #include <thread>
 #include <unistd.h>
@@ -65,6 +66,7 @@ TEST_CASE("SerialHardwareDriver single_byte mode honors config opcodes, interrup
     cfg.commands.ping = 0x05;
 
     cfg.interrupts[0xE9] = {"estop", "custom_limit_switch"};
+    cfg.interrupts[0xE3] = {"warning", "overheat_warning"};
     cfg.interrupts[0xD5] = {"clean_complete", ""};
     cfg.interrupts[0xA5] = {"ack_ping", ""};
 
@@ -140,6 +142,69 @@ TEST_CASE("SerialHardwareDriver single_byte mode honors config opcodes, interrup
         uint8_t dummy = 0;
         CHECK(::read(pty.masterFd, &dummy, 1) < 0);
     }
+
+    SECTION("Warning byte emits EvHardwareWarning without latching E-Stop") {
+        const uint8_t warnByte = 0xE3;
+        REQUIRE(::write(pty.masterFd, &warnByte, 1) == 1);
+
+        sse::core::EventVariant event;
+        REQUIRE(queue.waitPop(event, std::chrono::milliseconds(500)));
+        CHECK_FALSE(sse::core::IsEstopActive());
+        REQUIRE(std::holds_alternative<sse::events::EvHardwareWarning>(event));
+        CHECK(std::get<sse::events::EvHardwareWarning>(event).reason == "overheat_warning");
+    }
+}
+
+TEST_CASE("SerialHardwareDriver reopens port on requestSelfTest after disconnect", "[serial][recovery]") {
+    const auto linkPath = std::filesystem::temp_directory_path() /
+                          ("test_serial_link_" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::remove(linkPath, ec);
+
+    auto pty1 = std::make_unique<PtyPair>();
+    REQUIRE(pty1->masterFd >= 0);
+    std::filesystem::create_symlink(pty1->slavePath, linkPath);
+
+    sse::core::EventQueue queue(64);
+    sse::core::g_estop_flag.store(false, std::memory_order_release);
+
+    sse::config::SerialConfig cfg;
+    cfg.devicePath = linkPath.string();
+    cfg.baudRate = 115200;
+    cfg.timeoutMs = 300;
+    cfg.protocolMode = "single_byte";
+    cfg.interrupts[0xA0] = {"ack_ping", ""};
+
+    sse::hw::SerialHardwareDriver driver(queue, cfg);
+
+    // Simulate USB serial disconnect by closing PTY master
+    pty1.reset();
+    sse::core::EventVariant ev;
+    REQUIRE(queue.waitPop(ev, std::chrono::milliseconds(500)));
+    CHECK(std::holds_alternative<sse::events::EvEmergencyStop>(ev));
+    CHECK(sse::core::IsEstopActive());
+
+    // Simulate device re-appearing and Error -> Boot_Init clearing E-Stop + calling requestSelfTest()
+    auto pty2 = std::make_unique<PtyPair>();
+    REQUIRE(pty2->masterFd >= 0);
+    std::filesystem::remove(linkPath, ec);
+    std::filesystem::create_symlink(pty2->slavePath, linkPath);
+
+    sse::core::g_estop_flag.store(false, std::memory_order_release);
+    driver.requestSelfTest();
+
+    uint8_t ping = 0xFF;
+    REQUIRE(::read(pty2->masterFd, &ping, 1) == 1);
+    CHECK(ping == 0x00);
+
+    const uint8_t ackPing = 0xA0;
+    REQUIRE(::write(pty2->masterFd, &ackPing, 1) == 1);
+
+    REQUIRE(queue.waitPop(ev, std::chrono::milliseconds(500)));
+    CHECK(std::holds_alternative<sse::events::EvBootHardwareReady>(ev));
+
+    driver.shutdown();
+    std::filesystem::remove(linkPath, ec);
 }
 
 TEST_CASE("SerialHardwareDriver ascii_line mode communicates over virtual serial port", "[serial][ascii_line]") {

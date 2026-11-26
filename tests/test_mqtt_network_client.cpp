@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <nlohmann/json.hpp>
+#include <unistd.h>
 
 #include "solaredge/Config/Config.h"
 #include "solaredge/Core/EstopFlag.h"
@@ -13,17 +14,21 @@ TEST_CASE("MqttNetworkClient contract routes, tolerant parsing, and durable offl
     sse::core::EventQueue queue(64);
     sse::config::Config config = sse::config::Config::LoadFromFile(std::string(FIXTURE_DIR) + "/valid_config.json");
 
-    const std::string testCache = "/tmp/test_mqtt_cache.jsonl";
+    const std::string testCache = (std::filesystem::temp_directory_path() /
+                                   ("test_mqtt_cache_" + std::to_string(::getpid()) + ".jsonl"))
+                                      .string();
     std::filesystem::remove(testCache);
 
-    sse::network::MqttNetworkClient client(queue, config, testCache);
+    bool abortCallbackFired = false;
+    sse::network::MqttNetworkClient client(queue, config, testCache, [&]() { abortCallbackFired = true; });
 
-    SECTION("Route cmd/start_clean with tolerant payload pushes EvStart") {
-        client.handleInboundMessage("test/robot/cmd/start_clean", "{\"sectorId\": 1, \"mode\": \"auto\"}");
+    SECTION("Route cmd/start_clean with tolerant payload pushes EvStart with startSector") {
+        client.handleInboundMessage("test/robot/cmd/start_clean", "{\"sectorId\": 2, \"mode\": \"auto\"}");
 
         sse::core::EventVariant ev;
         REQUIRE(queue.tryPop(ev));
-        CHECK(std::holds_alternative<sse::events::EvStart>(ev));
+        REQUIRE(std::holds_alternative<sse::events::EvStart>(ev));
+        CHECK(std::get<sse::events::EvStart>(ev).startSector == 2);
     }
 
     SECTION("Legacy command wrapper START_CYCLE also dispatches EvStart") {
@@ -34,11 +39,12 @@ TEST_CASE("MqttNetworkClient contract routes, tolerant parsing, and durable offl
         CHECK(std::holds_alternative<sse::events::EvStart>(ev));
     }
 
-    SECTION("Route cmd/abort sets atomic estop immediately and pushes EvEmergencyStop") {
+    SECTION("Route cmd/abort sets atomic estop, triggers abort callback, and pushes EvEmergencyStop") {
         sse::core::g_estop_flag.store(false);
         client.handleInboundMessage("test/robot/cmd/abort", "{\"reason\": \"operator_override\"}");
 
         CHECK(sse::core::g_estop_flag.load());
+        CHECK(abortCallbackFired);
 
         sse::core::EventVariant ev;
         REQUIRE(queue.tryPop(ev));
@@ -123,6 +129,21 @@ TEST_CASE("MqttNetworkClient contract routes, tolerant parsing, and durable offl
         CHECK(payload["alert_type"] == "EMERGENCY_STOP");
         CHECK(payload["severity"] == "CRITICAL");
         CHECK(payload["reason"] == "limit_switch_hit");
+    }
+
+    SECTION("publishDetection includes spatial nozzle and kinematic delay metadata") {
+        client.cache().clear();
+        client.publishDetection(1, "bird_dropping", 0.91f, 12.0f, 34.0f, 2, 75.5f, 950.0f, 830);
+
+        auto batch = client.cache().peek(10);
+        REQUIRE(batch.size() == 1);
+        CHECK(batch[0].topic == config.mqtt().topicPrefix + "/telemetry/detections");
+
+        auto payload = nlohmann::json::parse(batch[0].payload);
+        CHECK(payload["target_nozzle_id"] == 2);
+        CHECK(payload["actuation_delay_ms"] == 830);
+        CHECK(payload.contains("physical_x_mm"));
+        CHECK(payload.contains("physical_y_mm"));
     }
 
     client.cache().clear();

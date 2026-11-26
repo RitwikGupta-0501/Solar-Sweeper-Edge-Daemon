@@ -178,6 +178,24 @@ TEST_CASE("Letterbox Preprocessing Normalization and Format Safety (V.6)", "[vis
         mjpeg.data.assign(1024, 0xFF);
         CHECK_FALSE(OnnxVisionEngine::preprocessFrame(mjpeg, 640, 640, tensor, params));
     }
+
+    SECTION("Respects non-zero strideBytes row padding in RGB24 frames") {
+        CameraFrame padded;
+        padded.width = 4;
+        padded.height = 4;
+        padded.channels = 3;
+        padded.strideBytes = 16; // 4 * 3 = 12 bytes active + 4 bytes padding per row
+        padded.pixelFormat = V4L2_PIX_FMT_RGB24;
+        padded.data.assign(padded.strideBytes * padded.height, 0);
+        // Set row 2, col 1 red channel to 255
+        padded.data[2 * padded.strideBytes + 1 * 3 + 0] = 255;
+
+        std::vector<float> paddedTensor;
+        PreprocessingParams paddedParams;
+        REQUIRE(OnnxVisionEngine::preprocessFrame(padded, 4, 4, paddedTensor, paddedParams));
+        CHECK_THAT(paddedTensor[2 * 4 + 1], WithinAbs(1.0f, 0.01f));
+        CHECK_THAT(paddedTensor[4 * 4 + 2 * 4 + 1], WithinAbs(0.0f, 0.01f));
+    }
 }
 
 TEST_CASE("Uninitialized OnnxVisionEngine fails closed with EvVisionFault (V.7)", "[vision][dispatch]") {
@@ -246,6 +264,24 @@ TEST_CASE("YOLO Decoupled Head Post-Processing supports both channels-first and 
         CHECK(detections[0].classId == 0);
         CHECK(detections[0].debrisType == sse::events::DebrisType::Dust);
     }
+
+    SECTION("Handles normalized [0, 1] bounding box outputs cleanly") {
+        const int numChannels = 7;
+        const int numAnchors = 20;
+        std::vector<float> rawOutput(numChannels * numAnchors, 0.0f);
+
+        rawOutput[0 * numAnchors + 3] = 0.5f;   // xc = 320
+        rawOutput[1 * numAnchors + 3] = 0.5f;   // yc = 320
+        rawOutput[2 * numAnchors + 3] = 0.25f;  // w = 160
+        rawOutput[3 * numAnchors + 3] = 0.25f;  // h = 160
+        rawOutput[5 * numAnchors + 3] = 0.90f;  // Leaf
+
+        auto detections = engine.postprocessOutput(rawOutput.data(), numChannels, numAnchors, prep);
+        REQUIRE(detections.size() == 1);
+        CHECK(detections[0].classId == 1);
+        CHECK(detections[0].debrisType == sse::events::DebrisType::Leaf);
+        CHECK_THAT(detections[0].box.x1, WithinAbs(720.0f, 2.0f));
+    }
 }
 
 TEST_CASE("OnnxVisionEngine Boot Init Failure & Runtime Inference Fault (V.8)", "[vision][fault]") {
@@ -268,5 +304,15 @@ TEST_CASE("OnnxVisionEngine Boot Init Failure & Runtime Inference Fault (V.8)", 
         sse::core::EventVariant event;
         REQUIRE(queue.waitPop(event, std::chrono::milliseconds(500)));
         CHECK(std::holds_alternative<sse::events::EvVisionFault>(event));
+    }
+
+    SECTION("Repeated initialize and shutdown is safe and idempotent") {
+        engine.initialize();
+        engine.initialize();
+        sse::core::EventVariant event;
+        REQUIRE(queue.waitPop(event, std::chrono::milliseconds(500)));
+        CHECK(std::holds_alternative<sse::events::EvBootVisionFailed>(event));
+        engine.shutdown();
+        engine.shutdown();
     }
 }
