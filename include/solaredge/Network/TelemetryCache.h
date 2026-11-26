@@ -35,7 +35,10 @@ public:
                               uint64_t* outNowMs = nullptr);
 
     // Appends an unsent telemetry record to non-volatile disk and forces physical flash sync (fdatasync).
-    bool append(const std::string& topic, const std::string& jsonPayload);
+    bool append(const std::string& topic, const std::string& jsonPayload, bool isCritical = false);
+
+    // Appends an already-enriched JSON payload without advancing sequenceCounter_ unless needed.
+    bool appendPreEnriched(const std::string& topic, const std::string& enrichedJsonPayload, bool isCritical = false);
 
     // Checks if there are any persisted records pending flush.
     bool hasPending();
@@ -59,6 +62,9 @@ public:
     const std::string& deviceId() const { return deviceId_; }
 
 private:
+    bool appendRecordInternal(const std::string& topic, const std::string& msgId,
+                              uint64_t seq, uint64_t nowMs,
+                              const std::string& enrichedStr, bool isCritical);
     void ensureParentDirectoryExists();
     static bool writeFileDurable(const std::string& path, const std::string& content);
 

@@ -53,8 +53,13 @@ Application::Application(config::Config config, bool enableConsole)
                    ? static_cast<std::unique_ptr<iface::INetworkClient>>(
                          std::make_unique<mocks::MockNetworkClient>(queue_, config_.mock()))
                    : static_cast<std::unique_ptr<iface::INetworkClient>>(
-                         std::make_unique<network::MqttNetworkClient>(queue_, config_))),
-      vision_(((config_.mock().enabled && config_.mock().visionEngine) || config_.vision().modelPath.empty())
+                         std::make_unique<network::MqttNetworkClient>(
+                             queue_, config_, "", [this]() {
+                                 if (hardware_) {
+                                     hardware_->emergencyHalt();
+                                 }
+                             }))),
+      vision_((config_.mock().enabled && config_.mock().visionEngine)
                   ? static_cast<std::unique_ptr<iface::IVisionEngine>>(
                         std::make_unique<mocks::MockVisionEngine>(queue_, config_.mock()))
                   : static_cast<std::unique_ptr<iface::IVisionEngine>>(
@@ -100,7 +105,8 @@ int Application::run() {
     core::EdgeStateMachine::SetContext(hardware_.get(), network_.get(), vision_.get(), &queue_,
                                        config_.system().totalSectors,
                                        config_.system().bootMaxRetries,
-                                       config_.system().bootTimeoutMs);
+                                       config_.system().bootTimeoutMs,
+                                       config_.system().cleanTimeoutMs);
     core::EdgeStateMachine::start();
 
     if (enableConsole_) {
@@ -192,7 +198,12 @@ void Application::HandleConsoleLine(const std::string& line) {
         return;
     }
     if (command == "start") {
-        queue_.push(events::EvStart{});
+        int startSector = 0;
+        if (iss >> startSector) {
+            queue_.push(events::EvStart{{}, startSector});
+        } else {
+            queue_.push(events::EvStart{});
+        }
     } else if (command == "debris") {
         std::string typeText;
         iss >> typeText;

@@ -128,7 +128,7 @@ std::string TelemetryCache::enrichPayload(const std::string& jsonPayload,
     return enriched.dump();
 }
 
-bool TelemetryCache::append(const std::string& topic, const std::string& jsonPayload) {
+bool TelemetryCache::append(const std::string& topic, const std::string& jsonPayload, bool isCritical) {
     std::lock_guard<std::mutex> lock(mutex_);
     ensureParentDirectoryExists();
 
@@ -136,7 +136,42 @@ bool TelemetryCache::append(const std::string& topic, const std::string& jsonPay
     uint64_t seq = 0;
     uint64_t nowMs = 0;
     std::string enrichedStr = enrichPayload(jsonPayload, &msgId, &seq, &nowMs);
+    return appendRecordInternal(topic, msgId, seq, nowMs, enrichedStr, isCritical);
+}
 
+bool TelemetryCache::appendPreEnriched(const std::string& topic, const std::string& enrichedJsonPayload,
+                                       bool isCritical) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ensureParentDirectoryExists();
+
+    try {
+        json parsed = json::parse(enrichedJsonPayload);
+        if (parsed.is_object() && parsed.contains("message_id") && parsed.contains("seq_id") &&
+            parsed.contains("timestamp_ms") && parsed["message_id"].is_string() &&
+            parsed["seq_id"].is_number_unsigned() && parsed["timestamp_ms"].is_number_unsigned()) {
+            const std::string msgId = parsed["message_id"].get<std::string>();
+            const uint64_t seq = parsed["seq_id"].get<uint64_t>();
+            const uint64_t nowMs = parsed["timestamp_ms"].get<uint64_t>();
+
+            uint64_t expected = sequenceCounter_.load();
+            while (seq > expected && !sequenceCounter_.compare_exchange_weak(expected, seq)) {
+            }
+            return appendRecordInternal(topic, msgId, seq, nowMs, enrichedJsonPayload, isCritical);
+        }
+    } catch (...) {
+        // Fall back to fresh enrichment if payload isn't valid pre-enriched JSON
+    }
+
+    std::string msgId;
+    uint64_t seq = 0;
+    uint64_t nowMs = 0;
+    std::string enrichedStr = enrichPayload(enrichedJsonPayload, &msgId, &seq, &nowMs);
+    return appendRecordInternal(topic, msgId, seq, nowMs, enrichedStr, isCritical);
+}
+
+bool TelemetryCache::appendRecordInternal(const std::string& topic, const std::string& msgId,
+                                          uint64_t seq, uint64_t nowMs,
+                                          const std::string& enrichedStr, bool isCritical) {
     json record;
     record["message_id"] = msgId;
     record["seq_id"] = seq;
@@ -150,9 +185,67 @@ bool TelemetryCache::append(const std::string& topic, const std::string& jsonPay
     if (maxSizeBytes_ > 0 && std::filesystem::exists(filePath_, ec)) {
         auto currentSize = std::filesystem::file_size(filePath_, ec);
         if (!ec && (currentSize + line.size() > maxSizeBytes_)) {
-            util::Logger::Warn("TelemetryCache", "Cache file would exceed max size (" +
-                                                   std::to_string(currentSize) + " bytes); dropping record");
-            return false;
+            if (!isCritical || line.size() > maxSizeBytes_) {
+                util::Logger::Warn("TelemetryCache", "Cache file would exceed max size (" +
+                                                       std::to_string(currentSize) + " bytes); dropping record");
+                return false;
+            }
+
+            // Evict oldest non-critical records to preserve critical alerts
+            std::ifstream in(filePath_);
+            std::vector<std::string> lines;
+            std::string existingLine;
+            while (std::getline(in, existingLine)) {
+                if (!existingLine.empty()) {
+                    lines.push_back(std::move(existingLine));
+                }
+            }
+            in.close();
+
+            auto isAlertLine = [](const std::string& raw) {
+                try {
+                    json parsed = json::parse(raw);
+                    const std::string t = parsed.value("topic", "");
+                    return t.find("alert") != std::string::npos;
+                } catch (...) {
+                    return false;
+                }
+            };
+
+            std::size_t totalBytes = currentSize;
+            std::vector<bool> drop(lines.size(), false);
+            for (std::size_t i = 0; i < lines.size() && (totalBytes + line.size() > maxSizeBytes_); ++i) {
+                if (!isAlertLine(lines[i])) {
+                    drop[i] = true;
+                    const std::size_t lineBytes = lines[i].size() + 1;
+                    totalBytes = (totalBytes > lineBytes) ? (totalBytes - lineBytes) : 0;
+                }
+            }
+
+            if (totalBytes + line.size() > maxSizeBytes_) {
+                util::Logger::Warn("TelemetryCache", "Cache full of critical records; dropping record");
+                return false;
+            }
+
+            std::string compacted;
+            for (std::size_t i = 0; i < lines.size(); ++i) {
+                if (!drop[i]) {
+                    compacted += lines[i];
+                    compacted.push_back('\n');
+                }
+            }
+            compacted += line;
+
+            const std::string tmpPath = filePath_ + ".tmp";
+            if (!writeFileDurable(tmpPath, compacted)) {
+                return false;
+            }
+            std::filesystem::rename(tmpPath, filePath_, ec);
+            if (ec) {
+                return false;
+            }
+            FsyncParentDirectory(filePath_);
+            return true;
         }
     }
 
