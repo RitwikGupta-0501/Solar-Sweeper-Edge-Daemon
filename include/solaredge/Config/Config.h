@@ -68,6 +68,11 @@ struct MqttConfig {
     std::string topicPrefix = "solarsweeper/robot01";
     int keepaliveSec = 10;
     std::string cachePath = "/var/lib/edge-daemon/cache.json";
+    std::size_t cacheMaxBytes = 50 * 1024 * 1024;
+    bool useTls = false;
+    std::string caCertPath;
+    std::string clientCertPath;
+    std::string clientKeyPath;
     std::vector<MqttRoute> routes;
     std::unordered_map<std::string, std::string> telemetryTopics;
 };

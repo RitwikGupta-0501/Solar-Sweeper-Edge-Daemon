@@ -121,18 +121,45 @@ MqttConfig ParseMqttConfig(const json& root) {
     MqttConfig cfg;
     cfg.brokerHost = section.value("broker_host", cfg.brokerHost);
     cfg.brokerPort = section.value("broker_port", cfg.brokerPort);
+    if (cfg.brokerPort < 1 || cfg.brokerPort > 65535) {
+        throw ConfigError("mqtt.broker_port: must be in [1, 65535]");
+    }
     cfg.clientId = section.value("client_id", cfg.clientId);
     cfg.topicPrefix = section.value("topic_prefix", cfg.topicPrefix);
     cfg.keepaliveSec = section.value("keepalive_sec", cfg.keepaliveSec);
+    if (cfg.keepaliveSec < 1) {
+        throw ConfigError("mqtt.keepalive_sec: must be >= 1");
+    }
     cfg.cachePath = section.value("cache_path", cfg.cachePath);
+    if (section.contains("cache_max_bytes")) {
+        if (!section.at("cache_max_bytes").is_number_integer() || section.at("cache_max_bytes").get<long long>() < 1) {
+            throw ConfigError("mqtt.cache_max_bytes: must be > 0");
+        }
+        cfg.cacheMaxBytes = static_cast<std::size_t>(section.at("cache_max_bytes").get<long long>());
+    }
+    cfg.useTls = section.value("use_tls", cfg.useTls);
+    cfg.caCertPath = section.value("ca_cert_path", cfg.caCertPath);
+    cfg.clientCertPath = section.value("client_cert_path", cfg.clientCertPath);
+    cfg.clientKeyPath = section.value("client_key_path", cfg.clientKeyPath);
 
     if (section.contains("routes") && section.at("routes").is_array()) {
         for (const auto& r : section.at("routes")) {
-            if (r.is_object() && r.contains("topic") && r.contains("action")) {
-                cfg.routes.push_back({r.at("topic").get<std::string>(), r.at("action").get<std::string>()});
+            if (!r.is_object() || !r.contains("topic") || !r.contains("action")) {
+                throw ConfigError("mqtt.routes: each route must have 'topic' and 'action'");
             }
+            cfg.routes.push_back({r.at("topic").get<std::string>(), r.at("action").get<std::string>()});
         }
+    } else {
+        cfg.routes = {
+            {"cmd/start_clean", "START"},
+            {"cmd/abort", "ABORT"},
+            {"cmd/reset", "RESET"},
+        };
     }
+
+    cfg.telemetryTopics["status"] = "telemetry/status";
+    cfg.telemetryTopics["clean_result"] = "telemetry/clean_result";
+    cfg.telemetryTopics["alert"] = "telemetry/alert";
 
     if (section.contains("telemetry_topics") && section.at("telemetry_topics").is_object()) {
         for (auto it = section.at("telemetry_topics").begin(); it != section.at("telemetry_topics").end(); ++it) {
@@ -150,28 +177,38 @@ SerialConfig ParseSerialConfig(const json& root) {
     SerialConfig cfg;
     cfg.devicePath = section.value("device_path", cfg.devicePath);
     cfg.baudRate = section.value("baud_rate", cfg.baudRate);
+    if (cfg.baudRate <= 0) {
+        throw ConfigError("serial.baud_rate: must be > 0");
+    }
     cfg.timeoutMs = section.value("timeout_ms", cfg.timeoutMs);
+    if (cfg.timeoutMs <= 0) {
+        throw ConfigError("serial.timeout_ms: must be > 0");
+    }
     cfg.protocolMode = section.value("protocol_mode", cfg.protocolMode);
+    if (cfg.protocolMode != "single_byte" && cfg.protocolMode != "ascii_line") {
+        throw ConfigError("serial.protocol_mode: expected 'single_byte' or 'ascii_line', got '" +
+                          cfg.protocolMode + "'");
+    }
 
     if (section.contains("commands") && section.at("commands").is_object()) {
         const auto& cmds = section.at("commands");
-        if (cmds.contains("dry_clean")) {
-            cfg.commands.dryClean = util::JsonHelper::ParseByte(cmds.at("dry_clean"), cfg.commands.dryClean);
-        }
-        if (cmds.contains("wet_clean")) {
-            cfg.commands.wetClean = util::JsonHelper::ParseByte(cmds.at("wet_clean"), cfg.commands.wetClean);
-        }
-        if (cmds.contains("emergency_halt")) {
-            cfg.commands.emergencyHalt = util::JsonHelper::ParseByte(cmds.at("emergency_halt"), cfg.commands.emergencyHalt);
-        }
-        if (cmds.contains("ping")) {
-            cfg.commands.ping = util::JsonHelper::ParseByte(cmds.at("ping"), cfg.commands.ping);
-        }
+        auto parseRequiredByte = [](const json& obj, const char* key, uint8_t& target) {
+            if (obj.contains(key)) {
+                if (!util::JsonHelper::TryParseByte(obj.at(key), target)) {
+                    throw ConfigError(std::string("serial.commands.") + key + ": invalid byte value");
+                }
+            }
+        };
+        parseRequiredByte(cmds, "dry_clean", cfg.commands.dryClean);
+        parseRequiredByte(cmds, "wet_clean", cfg.commands.wetClean);
+        parseRequiredByte(cmds, "emergency_halt", cfg.commands.emergencyHalt);
+        parseRequiredByte(cmds, "ping", cfg.commands.ping);
     }
 
     // Default built-in interrupt triggers if none specified in config
     cfg.interrupts[0xE1] = {"estop", "limit_switch_hit"};
     cfg.interrupts[0xE2] = {"estop", "motor_stall"};
+    cfg.interrupts[0xE3] = {"warning", "overheat_warning"};
     cfg.interrupts[0xD0] = {"clean_complete", ""};
     cfg.interrupts[0xA0] = {"ack_ping", ""};
     cfg.interrupts[0xA1] = {"ack", ""};
@@ -180,7 +217,10 @@ SerialConfig ParseSerialConfig(const json& root) {
 
     if (section.contains("interrupts") && section.at("interrupts").is_object()) {
         for (auto it = section.at("interrupts").begin(); it != section.at("interrupts").end(); ++it) {
-            uint8_t byteCode = util::JsonHelper::ParseByte(it.key(), 0);
+            uint8_t byteCode = 0;
+            if (!util::JsonHelper::TryParseByte(json(it.key()), byteCode)) {
+                throw ConfigError("serial.interrupts." + it.key() + ": invalid byte key");
+            }
             if (it.value().is_object()) {
                 std::string evt = it.value().value("event", "");
                 std::string reason = it.value().value("reason", "");
@@ -196,18 +236,43 @@ VisionConfig ParseVisionConfig(const json& root) {
     const json& section = RequireSection(root, "vision");
     VisionConfig cfg;
     cfg.modelPath = section.value("model_path", cfg.modelPath);
-    cfg.cameraDevice = section.value("camera_device", cfg.cameraDevice);
     cfg.cameraIndex = section.value("camera_index", cfg.cameraIndex);
+    if (cfg.cameraIndex < 0) {
+        throw ConfigError("vision.camera_index: must be >= 0");
+    }
+    if (section.contains("camera_device")) {
+        cfg.cameraDevice = section.at("camera_device").get<std::string>();
+    } else {
+        cfg.cameraDevice = "/dev/video" + std::to_string(cfg.cameraIndex);
+    }
     cfg.imageWidth = section.value("image_width", cfg.imageWidth);
     cfg.imageHeight = section.value("image_height", cfg.imageHeight);
     cfg.framerate = section.value("framerate", cfg.framerate);
+    if (cfg.imageWidth <= 0 || cfg.imageHeight <= 0 || cfg.framerate <= 0) {
+        throw ConfigError("vision: image_width, image_height, and framerate must be > 0");
+    }
     cfg.confidenceThreshold = section.value("confidence_threshold", cfg.confidenceThreshold);
+    if (cfg.confidenceThreshold < 0.0f || cfg.confidenceThreshold > 1.0f) {
+        throw ConfigError("vision.confidence_threshold: must be in [0.0, 1.0]");
+    }
     cfg.nmsIouThreshold = section.value("nms_iou_threshold", cfg.nmsIouThreshold);
+    if (cfg.nmsIouThreshold < 0.0f || cfg.nmsIouThreshold > 1.0f) {
+        throw ConfigError("vision.nms_iou_threshold: must be in [0.0, 1.0]");
+    }
     cfg.intraOpThreads = section.value("intra_op_threads", cfg.intraOpThreads);
+    if (cfg.intraOpThreads < 1) {
+        throw ConfigError("vision.intra_op_threads: must be >= 1");
+    }
     cfg.gantrySpeedMps = section.value("gantry_speed_mps", cfg.gantrySpeedMps);
     cfg.lookAheadDistanceM = section.value("look_ahead_distance_m", cfg.lookAheadDistanceM);
     cfg.panelHeightM = section.value("panel_height_m", cfg.panelHeightM);
+    if (cfg.gantrySpeedMps <= 0.0f || cfg.lookAheadDistanceM <= 0.0f || cfg.panelHeightM <= 0.0f) {
+        throw ConfigError("vision: gantry_speed_mps, look_ahead_distance_m, and panel_height_m must be > 0");
+    }
     cfg.totalNozzles = section.value("total_nozzles", cfg.totalNozzles);
+    if (cfg.totalNozzles < 1) {
+        throw ConfigError("vision.total_nozzles: must be >= 1");
+    }
 
     // Default classes
     cfg.classMap[0] = {"dust", "dry_clean"};
@@ -216,14 +281,24 @@ VisionConfig ParseVisionConfig(const json& root) {
 
     if (section.contains("class_map") && section.at("class_map").is_object()) {
         for (auto it = section.at("class_map").begin(); it != section.at("class_map").end(); ++it) {
+            int classId = -1;
             try {
-                int classId = std::stoi(it.key());
-                if (it.value().is_object()) {
-                    std::string name = it.value().value("name", "");
-                    std::string action = it.value().value("action", "dry_clean");
-                    cfg.classMap[classId] = {name, action};
+                size_t idx = 0;
+                classId = std::stoi(it.key(), &idx);
+                if (idx != it.key().size() || classId < 0) {
+                    throw std::invalid_argument("negative or trailing chars");
                 }
-            } catch (...) {}
+            } catch (...) {
+                throw ConfigError("vision.class_map." + it.key() + ": class key must be a non-negative integer");
+            }
+            if (it.value().is_object()) {
+                std::string name = it.value().value("name", "");
+                std::string action = it.value().value("action", "dry_clean");
+                if (action != "dry_clean" && action != "wet_clean" && action != "none") {
+                    throw ConfigError("vision.class_map." + it.key() + ".action: expected dry_clean|wet_clean|none, got '" + action + "'");
+                }
+                cfg.classMap[classId] = {name, action};
+            }
         }
     }
 
