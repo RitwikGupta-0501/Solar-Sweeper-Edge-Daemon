@@ -12,6 +12,8 @@ Restart=always
 RestartSec=3
 KillSignal=SIGTERM
 TimeoutStopSec=5
+StateDirectory=edge-daemon
+ReadWritePaths=/var/lib/edge-daemon
 
 # Security hardening
 ProtectSystem=full

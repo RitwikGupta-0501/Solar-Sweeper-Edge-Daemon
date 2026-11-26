@@ -6,7 +6,8 @@ RUN apt-get update && apt-get install -y \
     cmake \
     curl \
     git \
-    libboost-all-dev \
+    libssl-dev \
+    pkg-config \
     python3 \
     && rm -rf /var/lib/apt/lists/*
 

@@ -14,22 +14,23 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED)
 include(FetchContent)
 
-# --- nlohmann/json: config parsing + (later) MQTT payloads ---
+# --- nlohmann/json: config parsing + MQTT payloads ---
 set(JSON_BuildTests OFF CACHE INTERNAL "")
 FetchContent_Declare(nlohmann_json
   GIT_REPOSITORY https://github.com/nlohmann/json.git
   GIT_TAG v3.11.3)
 FetchContent_MakeAvailable(nlohmann_json)
 
-# --- moodycamel::ConcurrentQueue / BlockingConcurrentQueue: header-only, no CMake target exported ---
+# --- moodycamel::ConcurrentQueue / BlockingConcurrentQueue ---
 FetchContent_Declare(concurrentqueue
   GIT_REPOSITORY https://github.com/cameron314/concurrentqueue.git
   GIT_TAG v1.0.4)
 FetchContent_MakeAvailable(concurrentqueue)
 add_library(concurrentqueue_headers INTERFACE)
-target_include_directories(concurrentqueue_headers INTERFACE ${concurrentqueue_SOURCE_DIR})
+target_include_directories(concurrentqueue_headers SYSTEM INTERFACE ${concurrentqueue_SOURCE_DIR})
 
 # --- tinyfsm: header-only, wrap in INTERFACE target ---
 if(POLICY CMP0169)
@@ -44,7 +45,7 @@ if(POLICY CMP0169)
   cmake_policy(POP)
 endif()
 add_library(tinyfsm INTERFACE)
-target_include_directories(tinyfsm INTERFACE ${tinyfsm_SOURCE_DIR}/include)
+target_include_directories(tinyfsm SYSTEM INTERFACE ${tinyfsm_SOURCE_DIR}/include)
 
 # --- Catch2 v3: unit tests ---
 FetchContent_Declare(Catch2
@@ -58,19 +59,19 @@ FetchContent_Declare(asio
   GIT_TAG asio-1-30-2)
 FetchContent_MakeAvailable(asio)
 add_library(asio_headers INTERFACE)
-target_include_directories(asio_headers INTERFACE ${asio_SOURCE_DIR}/asio/include)
+target_include_directories(asio_headers SYSTEM INTERFACE ${asio_SOURCE_DIR}/asio/include)
 target_compile_definitions(asio_headers INTERFACE ASIO_STANDALONE)
 
-# --- paho.mqtt.c ---
-FetchContent_Declare(paho_c
-  GIT_REPOSITORY https://github.com/eclipse/paho.mqtt.c.git
-  GIT_TAG v1.3.13)
-set(PAHO_WITH_SSL OFF CACHE BOOL "")
-set(PAHO_BUILD_SHARED OFF CACHE BOOL "")
-set(PAHO_BUILD_STATIC ON CACHE BOOL "")
+# --- paho.mqtt.c (with OpenSSL TLS support) ---
+set(PAHO_WITH_SSL ON CACHE BOOL "" FORCE)
+set(PAHO_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(PAHO_BUILD_STATIC ON CACHE BOOL "" FORCE)
 set(PAHO_BUILD_SAMPLES OFF CACHE BOOL "" FORCE)
 set(PAHO_BUILD_DOCUMENTATION OFF CACHE BOOL "" FORCE)
 set(PAHO_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(paho_c
+  GIT_REPOSITORY https://github.com/eclipse/paho.mqtt.c.git
+  GIT_TAG v1.3.13)
 FetchContent_MakeAvailable(paho_c)
 
 # --- ONNX Runtime Engine ---
@@ -93,11 +94,8 @@ if(NOT EXISTS "${ORT_ROOT}/include" AND EXISTS "${ORT_ROOT}/onnxruntime-linux-${
 endif()
 
 add_library(onnxruntime INTERFACE)
-target_include_directories(onnxruntime INTERFACE ${ORT_ROOT}/include)
+target_include_directories(onnxruntime SYSTEM INTERFACE ${ORT_ROOT}/include)
 target_link_libraries(onnxruntime INTERFACE ${ORT_ROOT}/lib/libonnxruntime.so)
-target_link_options(onnxruntime INTERFACE "-Wl,-rpath,${ORT_ROOT}/lib")
-
-add_compile_options(-Wall -Wextra -Wpedantic)
 
 add_library(daemon_core STATIC
   src/Core/Flags.cpp
@@ -109,7 +107,6 @@ add_library(daemon_core STATIC
   src/Mocks/MockHardwareDriver.cpp
   src/Mocks/MockVisionEngine.cpp
   src/Network/MqttNetworkClient.cpp
-  src/Network/TelemetrySpooler.cpp
   src/Vision/V4L2CameraPipeline.cpp
   src/Vision/SpatialCoordinateMapper.cpp
   src/Vision/OnnxVisionEngine.cpp
@@ -117,18 +114,34 @@ add_library(daemon_core STATIC
   src/Util/Logger.cpp
 )
 target_include_directories(daemon_core PUBLIC include)
+target_include_directories(daemon_core SYSTEM PUBLIC ${paho_c_SOURCE_DIR}/src)
+target_compile_options(daemon_core PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(daemon_core PUBLIC
   tinyfsm
   concurrentqueue_headers
   nlohmann_json::nlohmann_json
   asio_headers
-  paho-mqtt3a-static
+  paho-mqtt3as-static
+  OpenSSL::SSL
+  OpenSSL::Crypto
   onnxruntime
   Threads::Threads
 )
 
 add_executable(solar_edge_daemon src/main.cpp)
+target_compile_options(solar_edge_daemon PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(solar_edge_daemon PRIVATE daemon_core)
+set_target_properties(solar_edge_daemon PROPERTIES
+  BUILD_RPATH "${ORT_ROOT}/lib"
+  INSTALL_RPATH "$ORIGIN/../lib"
+  BUILD_WITH_INSTALL_RPATH OFF
+)
+
+install(TARGETS solar_edge_daemon RUNTIME DESTINATION bin)
+install(DIRECTORY ${ORT_ROOT}/lib/ DESTINATION lib
+  FILES_MATCHING PATTERN "libonnxruntime.so*")
+install(FILES config/daemon.config.json DESTINATION etc/solar-edge-daemon)
+install(FILES config/edge-daemon.service DESTINATION lib/systemd/system)
 
 enable_testing()
 add_subdirectory(tests)
