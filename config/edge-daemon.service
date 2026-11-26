@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=pi
+SupplementaryGroups=dialout video
 WorkingDirectory=/opt/solar-edge-daemon
 ExecStart=/opt/solar-edge-daemon/bin/solar_edge_daemon /etc/solar-edge-daemon/daemon.config.json
 Restart=always
