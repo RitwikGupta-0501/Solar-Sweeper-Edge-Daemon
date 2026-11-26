@@ -34,11 +34,11 @@ public:
     void requestInference(int sectorId) override;
     void shutdown() override;
 
-    // Public inference hook for testing with pre-supplied CameraFrame
-    std::vector<Detection> inferFrame(const CameraFrame& frame, float& outInferenceMs);
+    // Fails closed: returns false if ONNX Runtime session is uninitialized or inference fails.
+    bool inferFrame(const CameraFrame& frame, std::vector<Detection>& outDetections, float& outInferenceMs);
 
-    // Image pre-processing & aspect-preserving letterbox
-    static void preprocessFrame(const CameraFrame& frame,
+    // Image pre-processing & aspect-preserving letterbox. Returns false on unsupported/corrupt frame.
+    static bool preprocessFrame(const CameraFrame& frame,
                                 int targetWidth, int targetHeight,
                                 std::vector<float>& outTensor,
                                 PreprocessingParams& outParams);
@@ -49,15 +49,17 @@ public:
     // Calculate Intersection over Union
     static float computeIoU(const BoundingBox& a, const BoundingBox& b);
 
-    // Multi-label severity arbitration: BirdDropping (3) > Leaf (2) > Dust (1) > None (0)
-    static events::DebrisType arbitrateDebris(const std::vector<Detection>& detections, float& outBestConfidence);
+    // Multi-label severity arbitration: wet_clean / BirdDropping (3) > Leaf (2) > Dust / dry_clean (1) > None (0)
+    static events::DebrisType arbitrateDebris(const std::vector<Detection>& detections,
+                                            float& outBestConfidence,
+                                            const Detection** outBestDetection = nullptr);
 
     // Post-process raw YOLO output tensor
     std::vector<Detection> postprocessOutput(const float* rawOutput,
                                             int dim1, int dim2,
                                             const PreprocessingParams& params);
 
-    // Frame processing and queue dispatch
+    // Frame processing and queue dispatch (fails closed with EvVisionFault if session not ready)
     void processFrameAndDispatch(const CameraFrame& frame, int sectorId, float captureMs);
 
     bool isInitialized() const { return initialized_.load(); }

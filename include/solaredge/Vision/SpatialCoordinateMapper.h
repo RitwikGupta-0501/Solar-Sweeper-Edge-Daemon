@@ -1,5 +1,8 @@
 #pragma once
 
+#include <unordered_map>
+
+#include "solaredge/Config/Config.h"
 #include "solaredge/Vision/VisionTypes.h"
 
 namespace sse::vision {
@@ -8,7 +11,8 @@ class SpatialCoordinateMapper {
 public:
     SpatialCoordinateMapper(int cameraWidth = 1920, int cameraHeight = 1080,
                             float panelHeightM = 1.60f, float lookAheadM = 0.20f,
-                            int totalNozzles = 4, float gantrySpeedMps = 0.15f);
+                            int totalNozzles = 4, float gantrySpeedMps = 0.15f,
+                            std::unordered_map<int, config::VisionClassDef> classMap = {});
 
     // Inverts network bounding box (letterbox padded) to native camera image coordinates
     BoundingBox invertLetterbox(const BoundingBox& netBox, const PreprocessingParams& prep) const;
@@ -20,7 +24,7 @@ public:
     // Calculates which nozzle (0 to totalNozzles-1) covers the given transverse vertical coordinate
     int selectNozzle(float physicalYmm) const;
 
-    // Calculates actuation delay (in milliseconds) from longitudinal offset and velocity
+    // Calculates actuation delay (in milliseconds) from longitudinal offset (0 = optical horizon, lookAheadMm = nozzle plane)
     int calculateActuationDelayMs(float physicalXmm) const;
 
     // Accessors
@@ -38,6 +42,7 @@ private:
     float lookAheadM_;
     int totalNozzles_;
     float gantrySpeedMps_;
+    std::unordered_map<int, config::VisionClassDef> classMap_;
 };
 
 } // namespace sse::vision

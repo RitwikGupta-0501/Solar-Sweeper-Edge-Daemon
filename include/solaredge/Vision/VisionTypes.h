@@ -21,10 +21,11 @@ struct BoundingBox {
 struct Detection {
     BoundingBox box;
     events::DebrisType debrisType = events::DebrisType::Unknown;
+    std::string action; // "dry_clean", "wet_clean", "none"
     int classId = -1;
     float confidence = 0.0f;
     
-    // Physical coordinate relative to gantry bumper (in millimeters)
+    // Physical coordinate relative to gantry optical horizon (in millimeters)
     float physicalXmm = 0.0f;
     float physicalYmm = 0.0f;
     int targetNozzleId = 0; // 0 to 3 (or configured total nozzles - 1)

@@ -55,11 +55,11 @@ bool V4L2CameraPipeline::openDevice() {
         return false;
     }
 
-    // Try format negotiation: first RGB24, then YUYV, then MJPEG
+    // Try uncompressed decoded pixel formats only (RGB24, YUYV).
+    // MJPEG is intentionally excluded until a JPEG decoder is linked.
     const uint32_t preferredFormats[] = {
         V4L2_PIX_FMT_RGB24,
-        V4L2_PIX_FMT_YUYV,
-        V4L2_PIX_FMT_MJPEG
+        V4L2_PIX_FMT_YUYV
     };
 
     bool formatSet = false;
@@ -143,7 +143,7 @@ bool V4L2CameraPipeline::startStreaming() {
 
         buffers_[i].length = buf.length;
         buffers_[i].start = ::mmap(nullptr, buf.length,
-                                   PROT_READ | PROT_WRITE,
+                                   PROT_READ,
                                    MAP_SHARED,
                                    deviceFd_, buf.m.offset);
 
@@ -206,6 +206,12 @@ bool V4L2CameraPipeline::grabFrame(CameraFrame& outFrame, int timeoutMs) {
             return false;
         }
         util::Logger::Error("V4L2", "VIDIOC_DQBUF failed: " + std::string(std::strerror(errno)));
+        return false;
+    }
+
+    if (buf.index >= buffers_.size() || !buffers_[buf.index].start ||
+        buf.bytesused > buffers_[buf.index].length) {
+        util::Logger::Error("V4L2", "Invalid V4L2 buffer index or bytesused");
         return false;
     }
 

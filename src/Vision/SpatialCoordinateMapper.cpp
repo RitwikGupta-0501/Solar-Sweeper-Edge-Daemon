@@ -2,18 +2,39 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace sse::vision {
 
+namespace {
+
+events::DebrisType DebrisTypeFromName(const std::string& name) {
+    if (name == "dust") return events::DebrisType::Dust;
+    if (name == "leaf") return events::DebrisType::Leaf;
+    if (name == "bird_dropping") return events::DebrisType::BirdDropping;
+    if (name == "none") return events::DebrisType::None;
+    return events::DebrisType::Unknown;
+}
+
+} // namespace
+
 SpatialCoordinateMapper::SpatialCoordinateMapper(int cameraWidth, int cameraHeight,
                                                  float panelHeightM, float lookAheadM,
-                                                 int totalNozzles, float gantrySpeedMps)
+                                                 int totalNozzles, float gantrySpeedMps,
+                                                 std::unordered_map<int, config::VisionClassDef> classMap)
     : cameraWidth_(cameraWidth > 0 ? cameraWidth : 1920),
       cameraHeight_(cameraHeight > 0 ? cameraHeight : 1080),
       panelHeightM_(panelHeightM > 0.0f ? panelHeightM : 1.60f),
       lookAheadM_(lookAheadM > 0.0f ? lookAheadM : 0.20f),
       totalNozzles_(totalNozzles > 0 ? totalNozzles : 4),
-      gantrySpeedMps_(gantrySpeedMps > 0.0f ? gantrySpeedMps : 0.15f) {}
+      gantrySpeedMps_(gantrySpeedMps > 0.0f ? gantrySpeedMps : 0.15f),
+      classMap_(std::move(classMap)) {
+    if (classMap_.empty()) {
+        classMap_[0] = {"dust", "dry_clean"};
+        classMap_[1] = {"leaf", "dry_clean"};
+        classMap_[2] = {"bird_dropping", "wet_clean"};
+    }
+}
 
 BoundingBox SpatialCoordinateMapper::invertLetterbox(const BoundingBox& netBox,
                                                      const PreprocessingParams& prep) const {
@@ -43,26 +64,29 @@ Detection SpatialCoordinateMapper::mapToPhysical(const BoundingBox& netBox,
     det.classId = classId;
     det.confidence = confidence;
 
-    switch (classId) {
-        case 0: det.debrisType = events::DebrisType::Dust; break;
-        case 1: det.debrisType = events::DebrisType::Leaf; break;
-        case 2: det.debrisType = events::DebrisType::BirdDropping; break;
-        default: det.debrisType = events::DebrisType::Unknown; break;
+    auto it = classMap_.find(classId);
+    if (it != classMap_.end()) {
+        det.debrisType = DebrisTypeFromName(it->second.name);
+        det.action = it->second.action;
+    } else {
+        det.debrisType = events::DebrisType::Unknown;
+        det.action = "dry_clean";
     }
 
     det.box = invertLetterbox(netBox, prep);
 
-    float centerX = (det.box.x1 + det.box.x2) * 0.5f;
-    float centerY = (det.box.y1 + det.box.y2) * 0.5f;
+    const float centerX = (det.box.x1 + det.box.x2) * 0.5f;
+    const float centerY = (det.box.y1 + det.box.y2) * 0.5f;
 
     // Transverse Y coordinate across panel height (in mm)
-    float panelHeightMm = panelHeightM_ * 1000.0f;
+    const float panelHeightMm = panelHeightM_ * 1000.0f;
     det.physicalYmm = (centerX / static_cast<float>(cameraWidth_)) * panelHeightMm;
 
-    // Longitudinal X coordinate along look-ahead axis (in mm)
-    // 0 = at leading bumper / trailing tool plane; lookAheadM_ * 1000 = optical horizon
-    float lookAheadMm = lookAheadM_ * 1000.0f;
-    float ratioX = 1.0f - (centerY / static_cast<float>(cameraHeight_));
+    // Longitudinal X coordinate along look-ahead axis (in mm):
+    // 0 = optical horizon (top of frame, centerY=0 -> full lookAhead delay);
+    // lookAheadM_ * 1000 = under nozzle manifold (bottom of frame, centerY=cameraHeight -> 0ms delay).
+    const float lookAheadMm = lookAheadM_ * 1000.0f;
+    const float ratioX = centerY / static_cast<float>(cameraHeight_);
     det.physicalXmm = std::max(0.0f, std::min(ratioX * lookAheadMm, lookAheadMm));
 
     det.targetNozzleId = selectNozzle(det.physicalYmm);
@@ -75,8 +99,8 @@ int SpatialCoordinateMapper::selectNozzle(float physicalYmm) const {
         return 0;
     }
 
-    float panelHeightMm = panelHeightM_ * 1000.0f;
-    float zoneHeight = panelHeightMm / static_cast<float>(totalNozzles_);
+    const float panelHeightMm = panelHeightM_ * 1000.0f;
+    const float zoneHeight = panelHeightMm / static_cast<float>(totalNozzles_);
     if (zoneHeight <= 0.0f) {
         return 0;
     }
@@ -95,14 +119,15 @@ int SpatialCoordinateMapper::calculateActuationDelayMs(float physicalXmm) const 
         return 0;
     }
 
-    float lookAheadMm = lookAheadM_ * 1000.0f;
-    float remainingMm = lookAheadMm - physicalXmm;
+    const float lookAheadMm = lookAheadM_ * 1000.0f;
+    const float clampedX = std::max(0.0f, physicalXmm);
+    const float remainingMm = lookAheadMm - clampedX;
     if (remainingMm <= 0.0f) {
         return 0;
     }
 
-    float speedMmPerSec = gantrySpeedMps_ * 1000.0f;
-    float delaySec = remainingMm / speedMmPerSec;
+    const float speedMmPerSec = gantrySpeedMps_ * 1000.0f;
+    const float delaySec = remainingMm / speedMmPerSec;
     return static_cast<int>(std::round(delaySec * 1000.0f));
 }
 
