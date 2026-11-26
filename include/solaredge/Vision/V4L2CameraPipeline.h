@@ -41,6 +41,7 @@ private:
     int fps_;
     int deviceFd_ = -1;
     uint32_t activePixelFormat_ = 0;
+    uint32_t bytesPerLine_ = 0;
     std::atomic<bool> streaming_{false};
 
     std::vector<Buffer> buffers_;

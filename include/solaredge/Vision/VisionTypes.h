@@ -35,6 +35,7 @@ struct CameraFrame {
     int width = 0;
     int height = 0;
     int channels = 3;
+    int strideBytes = 0;
     uint32_t pixelFormat = 0; // V4L2 fourcc code (e.g. V4L2_PIX_FMT_YUYV, V4L2_PIX_FMT_RGB24)
     uint64_t timestampUs = 0;
     std::vector<uint8_t> data;

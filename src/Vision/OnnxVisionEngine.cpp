@@ -42,13 +42,13 @@ void OnnxVisionEngine::requestInference(int sectorId) {
 }
 
 void OnnxVisionEngine::shutdown() {
-    if (!running_.load()) {
+    if (!running_.exchange(false)) {
         return;
     }
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        running_.store(false);
+        taskQueue_.clear();
         cv_.notify_all();
     }
 
@@ -59,6 +59,20 @@ void OnnxVisionEngine::shutdown() {
     if (camera_) {
         camera_->closeDevice();
     }
+
+    std::lock_guard<std::mutex> sessionLock(sessionMutex_);
+    resetSessionState();
+}
+
+void OnnxVisionEngine::resetSessionState() {
+    ortSession_.reset();
+    memoryInfo_.reset();
+    inputNames_.clear();
+    outputNames_.clear();
+    inputNamesAlloc_.clear();
+    outputNamesAlloc_.clear();
+    inputShape_.clear();
+    outputShape_.clear();
 }
 
 void OnnxVisionEngine::workerLoop() {
@@ -70,14 +84,12 @@ void OnnxVisionEngine::workerLoop() {
                 return !running_.load() || !taskQueue_.empty();
             });
 
-            if (!running_.load() && taskQueue_.empty()) {
+            if (!running_.load()) {
                 break;
             }
 
-            if (!taskQueue_.empty()) {
-                task = taskQueue_.front();
-                taskQueue_.erase(taskQueue_.begin());
-            }
+            task = taskQueue_.front();
+            taskQueue_.erase(taskQueue_.begin());
         }
 
         if (task.type == TaskType::Initialize) {
@@ -93,64 +105,91 @@ void OnnxVisionEngine::doInitialize() {
     initialized_.store(false);
 
     try {
-        ortEnv_ = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "SolarSweeperVision");
+        {
+            std::lock_guard<std::mutex> sessionLock(sessionMutex_);
+            // Always destroy Session/MemoryInfo before touching Env or rebuilding session.
+            resetSessionState();
 
-        Ort::SessionOptions sessionOptions;
-        sessionOptions.SetIntraOpNumThreads(config_.vision().intraOpThreads);
-        sessionOptions.SetInterOpNumThreads(1);
-        sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+            const std::string& modelPath = config_.vision().modelPath;
+            if (modelPath.empty()) {
+                std::string err = "Model path is empty";
+                util::Logger::Error("OnnxVision", err);
+                queue_.push(events::EvBootVisionFailed{{}, err});
+                return;
+            }
+            std::ifstream modelFile(modelPath, std::ios::binary);
+            if (!modelFile.good()) {
+                std::string err = "Model file not found or inaccessible: " + modelPath;
+                util::Logger::Error("OnnxVision", err);
+                queue_.push(events::EvBootVisionFailed{{}, err});
+                return;
+            }
+            modelFile.close();
 
-        const std::string& modelPath = config_.vision().modelPath;
-        std::ifstream modelFile(modelPath, std::ios::binary);
-        if (!modelFile.good()) {
-            std::string err = "Model file not found or inaccessible: " + modelPath;
-            util::Logger::Error("OnnxVision", err);
-            queue_.push(events::EvBootVisionFailed{{}, err});
-            return;
+            if (!ortEnv_) {
+                ortEnv_ = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "SolarSweeperVision");
+            }
+
+            Ort::SessionOptions sessionOptions;
+            sessionOptions.SetIntraOpNumThreads(config_.vision().intraOpThreads);
+            sessionOptions.SetInterOpNumThreads(1);
+            sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+
+            ortSession_ = std::make_unique<Ort::Session>(*ortEnv_, modelPath.c_str(), sessionOptions);
+            memoryInfo_ = std::make_unique<Ort::MemoryInfo>(
+                Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault));
+
+            Ort::AllocatorWithDefaultOptions allocator;
+            const size_t numInputs = ortSession_->GetInputCount();
+            const size_t numOutputs = ortSession_->GetOutputCount();
+            if (numInputs != 1 || numOutputs < 1) {
+                std::string err = "Unsupported ONNX model I/O count (inputs=" + std::to_string(numInputs) +
+                                  ", outputs=" + std::to_string(numOutputs) + ")";
+                util::Logger::Error("OnnxVision", err);
+                resetSessionState();
+                queue_.push(events::EvBootVisionFailed{{}, err});
+                return;
+            }
+
+            inputNamesAlloc_.reserve(numInputs);
+            for (size_t i = 0; i < numInputs; ++i) {
+                auto namePtr = ortSession_->GetInputNameAllocated(i, allocator);
+                inputNamesAlloc_.emplace_back(namePtr.get());
+            }
+            for (const auto& name : inputNamesAlloc_) {
+                inputNames_.push_back(name.c_str());
+            }
+
+            outputNamesAlloc_.reserve(numOutputs);
+            for (size_t i = 0; i < numOutputs; ++i) {
+                auto outNamePtr = ortSession_->GetOutputNameAllocated(i, allocator);
+                outputNamesAlloc_.emplace_back(outNamePtr.get());
+            }
+            for (const auto& name : outputNamesAlloc_) {
+                outputNames_.push_back(name.c_str());
+            }
+
+            auto typeInfo = ortSession_->GetInputTypeInfo(0);
+            auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
+            if (tensorInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+                std::string err = "Unsupported ONNX input tensor element type (expected float32)";
+                util::Logger::Error("OnnxVision", err);
+                resetSessionState();
+                queue_.push(events::EvBootVisionFailed{{}, err});
+                return;
+            }
+            inputShape_ = tensorInfo.GetShape();
+
+            auto outTypeInfo = ortSession_->GetOutputTypeInfo(0);
+            auto outTensorInfo = outTypeInfo.GetTensorTypeAndShapeInfo();
+            if (outTensorInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+                std::string err = "Unsupported ONNX output tensor element type (expected float32)";
+                util::Logger::Error("OnnxVision", err);
+                resetSessionState();
+                queue_.push(events::EvBootVisionFailed{{}, err});
+                return;
+            }
         }
-        modelFile.close();
-
-        ortSession_ = std::make_unique<Ort::Session>(*ortEnv_, modelPath.c_str(), sessionOptions);
-        memoryInfo_ = std::make_unique<Ort::MemoryInfo>(
-            Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault));
-
-        Ort::AllocatorWithDefaultOptions allocator;
-        const size_t numInputs = ortSession_->GetInputCount();
-        const size_t numOutputs = ortSession_->GetOutputCount();
-        if (numInputs != 1 || numOutputs < 1) {
-            std::string err = "Unsupported ONNX model I/O count (inputs=" + std::to_string(numInputs) +
-                              ", outputs=" + std::to_string(numOutputs) + ")";
-            util::Logger::Error("OnnxVision", err);
-            ortSession_.reset();
-            queue_.push(events::EvBootVisionFailed{{}, err});
-            return;
-        }
-
-        inputNamesAlloc_.clear();
-        inputNames_.clear();
-        inputNamesAlloc_.reserve(numInputs);
-        for (size_t i = 0; i < numInputs; ++i) {
-            auto namePtr = ortSession_->GetInputNameAllocated(i, allocator);
-            inputNamesAlloc_.emplace_back(namePtr.get());
-        }
-        for (const auto& name : inputNamesAlloc_) {
-            inputNames_.push_back(name.c_str());
-        }
-
-        outputNamesAlloc_.clear();
-        outputNames_.clear();
-        outputNamesAlloc_.reserve(numOutputs);
-        for (size_t i = 0; i < numOutputs; ++i) {
-            auto outNamePtr = ortSession_->GetOutputNameAllocated(i, allocator);
-            outputNamesAlloc_.emplace_back(outNamePtr.get());
-        }
-        for (const auto& name : outputNamesAlloc_) {
-            outputNames_.push_back(name.c_str());
-        }
-
-        auto typeInfo = ortSession_->GetInputTypeInfo(0);
-        auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
-        inputShape_ = tensorInfo.GetShape();
 
         if (!camera_) {
             camera_ = std::make_unique<V4L2CameraPipeline>(
@@ -162,6 +201,7 @@ void OnnxVisionEngine::doInitialize() {
         }
 
         if (!camera_->isStreaming()) {
+            camera_->closeDevice();
             if (!camera_->openDevice() || !camera_->startStreaming()) {
                 std::string err = "Failed to open or start V4L2 camera: " + config_.vision().cameraDevice;
                 util::Logger::Error("OnnxVision", err);
@@ -177,13 +217,14 @@ void OnnxVisionEngine::doInitialize() {
     } catch (const std::exception& e) {
         std::string err = "ONNX Runtime initialization exception: " + std::string(e.what());
         util::Logger::Error("OnnxVision", err);
-        ortSession_.reset();
+        std::lock_guard<std::mutex> sessionLock(sessionMutex_);
+        resetSessionState();
         queue_.push(events::EvBootVisionFailed{{}, err});
     }
 }
 
 void OnnxVisionEngine::doInference(int sectorId) {
-    if (!initialized_.load() || !ortSession_) {
+    if (!initialized_.load()) {
         util::Logger::Error("OnnxVision", "Inference requested while vision engine uninitialized");
         queue_.push(events::EvVisionFault{{}, "Vision engine uninitialized"});
         return;
@@ -202,6 +243,7 @@ void OnnxVisionEngine::doInference(int sectorId) {
 
     if (!grabbed) {
         util::Logger::Error("OnnxVision", "Camera frame grab timed out for sector " + std::to_string(sectorId));
+        camera_->closeDevice();
         queue_.push(events::EvVisionFault{{}, "Camera grabFrame timeout"});
         return;
     }
@@ -261,6 +303,8 @@ bool OnnxVisionEngine::inferFrame(const CameraFrame& frame,
     if (frame.width <= 0 || frame.height <= 0) {
         return false;
     }
+
+    std::lock_guard<std::mutex> sessionLock(sessionMutex_);
     if (!ortSession_ || !memoryInfo_ || inputNames_.empty() || outputNames_.empty()) {
         return false;
     }
@@ -272,9 +316,8 @@ bool OnnxVisionEngine::inferFrame(const CameraFrame& frame,
         if (inputShape_[3] > 0) netW = static_cast<int>(inputShape_[3]);
     }
 
-    std::vector<float> inputTensor;
     PreprocessingParams prepParams;
-    if (!preprocessFrame(frame, netW, netH, inputTensor, prepParams)) {
+    if (!preprocessFrame(frame, netW, netH, reusableInputTensor_, prepParams)) {
         return false;
     }
 
@@ -284,8 +327,8 @@ bool OnnxVisionEngine::inferFrame(const CameraFrame& frame,
         std::vector<int64_t> inShape = {1, 3, netH, netW};
         Ort::Value inValue = Ort::Value::CreateTensor<float>(
             *memoryInfo_,
-            inputTensor.data(),
-            inputTensor.size(),
+            reusableInputTensor_.data(),
+            reusableInputTensor_.size(),
             inShape.data(),
             inShape.size()
         );
@@ -306,13 +349,17 @@ bool OnnxVisionEngine::inferFrame(const CameraFrame& frame,
             return false;
         }
 
-        const float* rawOutput = outputs.front().GetTensorData<float>();
         auto shapeInfo = outputs.front().GetTensorTypeAndShapeInfo();
+        if (shapeInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+            util::Logger::Error("OnnxVision", "Unsupported ONNX output tensor element type (expected float32)");
+            return false;
+        }
         auto outDims = shapeInfo.GetShape();
-        if (outDims.size() < 3) {
+        if (outDims.size() < 3 || outDims[1] <= 0 || outDims[2] <= 0) {
             return false;
         }
 
+        const float* rawOutput = outputs.front().GetTensorData<float>();
         int dim1 = static_cast<int>(outDims[1]);
         int dim2 = static_cast<int>(outDims[2]);
 
@@ -338,18 +385,27 @@ bool OnnxVisionEngine::preprocessFrame(const CameraFrame& frame,
         return false;
     }
 
-    const bool isRgb = (frame.pixelFormat == 0 || frame.pixelFormat == V4L2_PIX_FMT_RGB24) &&
-                       frame.channels == 3 &&
-                       frame.data.size() >= static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height) * 3;
-    const bool isYuyv = (frame.pixelFormat == V4L2_PIX_FMT_YUYV) &&
-                        frame.data.size() >= static_cast<size_t>(frame.width) * static_cast<size_t>(frame.height) * 2;
+    const bool isRgbFormat = (frame.pixelFormat == 0 || frame.pixelFormat == V4L2_PIX_FMT_RGB24) &&
+                             frame.channels == 3;
+    const bool isYuyvFormat = (frame.pixelFormat == V4L2_PIX_FMT_YUYV);
+    if (!isRgbFormat && !isYuyvFormat) {
+        util::Logger::Error("OnnxVision", "Unsupported CameraFrame pixelFormat=" +
+                                            std::to_string(frame.pixelFormat));
+        return false;
+    }
 
-    if (!isRgb && !isYuyv) {
-        util::Logger::Error("OnnxVision", "Unsupported or truncated CameraFrame pixelFormat=" +
+    const size_t minStride = static_cast<size_t>(frame.width) * (isRgbFormat ? 3U : 2U);
+    const size_t rowStride = (frame.strideBytes > 0) ? static_cast<size_t>(frame.strideBytes) : minStride;
+    if (rowStride < minStride ||
+        frame.data.size() < rowStride * static_cast<size_t>(frame.height)) {
+        util::Logger::Error("OnnxVision", "Truncated CameraFrame pixelFormat=" +
                                             std::to_string(frame.pixelFormat) +
+                                            " stride=" + std::to_string(rowStride) +
                                             " bytes=" + std::to_string(frame.data.size()));
         return false;
     }
+
+    const bool isRgb = isRgbFormat;
 
     float scale = std::min(static_cast<float>(targetWidth) / frame.width,
                            static_cast<float>(targetHeight) / frame.height);
@@ -376,6 +432,7 @@ bool OnnxVisionEngine::preprocessFrame(const CameraFrame& frame,
         int srcY = std::min(static_cast<int>(y / scale), frame.height - 1);
         int dstY = padYInt + y;
         int dstRowOffset = dstY * targetWidth;
+        const size_t srcRowOffset = static_cast<size_t>(srcY) * rowStride;
 
         for (int x = 0; x < sWInt; ++x) {
             int srcX = std::min(static_cast<int>(x / scale), frame.width - 1);
@@ -385,12 +442,12 @@ bool OnnxVisionEngine::preprocessFrame(const CameraFrame& frame,
             float r = 0.447f, g = 0.447f, b = 0.447f;
 
             if (isRgb) {
-                size_t srcIdx = static_cast<size_t>((srcY * frame.width + srcX) * 3);
+                size_t srcIdx = srcRowOffset + static_cast<size_t>(srcX) * 3U;
                 r = frame.data[srcIdx + 0] / 255.0f;
                 g = frame.data[srcIdx + 1] / 255.0f;
                 b = frame.data[srcIdx + 2] / 255.0f;
             } else {
-                size_t yuyvIdx = static_cast<size_t>((srcY * frame.width + (srcX & ~1)) * 2);
+                size_t yuyvIdx = srcRowOffset + static_cast<size_t>(srcX & ~1) * 2U;
                 uint8_t yVal = (srcX & 1) ? frame.data[yuyvIdx + 2] : frame.data[yuyvIdx + 0];
                 uint8_t uVal = frame.data[yuyvIdx + 1];
                 uint8_t vVal = frame.data[yuyvIdx + 3];
@@ -522,6 +579,10 @@ std::vector<Detection> OnnxVisionEngine::postprocessOutput(const float* rawOutpu
         channelsFirst = false;
     } else {
         channelsFirst = (dim1 <= 128 && dim2 > 128) || (dim1 < dim2 && dim1 <= 128);
+        util::Logger::Warn("OnnxVision", "Model output shape [1, " + std::to_string(dim1) + ", " +
+                                           std::to_string(dim2) + "] does not match 4 + class_map.size() (" +
+                                           std::to_string(expectedCols) + "); assuming " +
+                                           (channelsFirst ? "channels-first" : "channels-last"));
     }
 
     const int numClasses = channelsFirst ? (dim1 - 4) : (dim2 - 4);
@@ -530,7 +591,16 @@ std::vector<Detection> OnnxVisionEngine::postprocessOutput(const float* rawOutpu
         return {};
     }
 
-    std::vector<Detection> candidates;
+    struct RawCandidate {
+        float xc;
+        float yc;
+        float w;
+        float h;
+        int classId;
+        float score;
+    };
+    std::vector<RawCandidate> rawCandidates;
+    float maxCoord = 0.0f;
 
     for (int i = 0; i < totalBoxes; ++i) {
         float xc = 0.0f, yc = 0.0f, w = 0.0f, h = 0.0f;
@@ -572,16 +642,32 @@ std::vector<Detection> OnnxVisionEngine::postprocessOutput(const float* rawOutpu
         }
 
         if (bestScore >= config_.vision().confidenceThreshold && bestClassId >= 0) {
-            BoundingBox netBox{
-                xc - w * 0.5f,
-                yc - h * 0.5f,
-                xc + w * 0.5f,
-                yc + h * 0.5f
-            };
-            Detection det = mapper_.mapToPhysical(netBox, bestClassId, bestScore, params);
-            if (det.action != "none") {
-                candidates.push_back(det);
-            }
+            maxCoord = std::max({maxCoord, std::abs(xc), std::abs(yc), w, h});
+            rawCandidates.push_back({xc, yc, w, h, bestClassId, bestScore});
+        }
+    }
+
+    const bool normalizedCoords =
+        !rawCandidates.empty() && maxCoord > 0.0f && maxCoord <= 1.05f &&
+        params.netWidth > 16 && params.netHeight > 16;
+
+    std::vector<Detection> candidates;
+    candidates.reserve(rawCandidates.size());
+    for (const auto& rc : rawCandidates) {
+        const float xc = normalizedCoords ? rc.xc * static_cast<float>(params.netWidth) : rc.xc;
+        const float yc = normalizedCoords ? rc.yc * static_cast<float>(params.netHeight) : rc.yc;
+        const float w  = normalizedCoords ? rc.w * static_cast<float>(params.netWidth) : rc.w;
+        const float h  = normalizedCoords ? rc.h * static_cast<float>(params.netHeight) : rc.h;
+
+        BoundingBox netBox{
+            xc - w * 0.5f,
+            yc - h * 0.5f,
+            xc + w * 0.5f,
+            yc + h * 0.5f
+        };
+        Detection det = mapper_.mapToPhysical(netBox, rc.classId, rc.score, params);
+        if (det.action != "none") {
+            candidates.push_back(det);
         }
     }
 

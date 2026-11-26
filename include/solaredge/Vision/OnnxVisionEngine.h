@@ -69,13 +69,15 @@ private:
     void workerLoop();
     void doInitialize();
     void doInference(int sectorId);
+    void resetSessionState();
 
     core::EventQueue& queue_;
     config::Config config_;
     SpatialCoordinateMapper mapper_;
     std::unique_ptr<V4L2CameraPipeline> camera_;
 
-    // ONNX Runtime state
+    // ONNX Runtime state (protected by sessionMutex_)
+    std::mutex sessionMutex_;
     std::unique_ptr<Ort::Env> ortEnv_;
     std::unique_ptr<Ort::Session> ortSession_;
     std::unique_ptr<Ort::MemoryInfo> memoryInfo_;
@@ -85,6 +87,7 @@ private:
     std::vector<const char*> outputNames_;
     std::vector<int64_t> inputShape_;
     std::vector<int64_t> outputShape_;
+    std::vector<float> reusableInputTensor_;
 
     // Threading & task synchronization
     std::thread worker_;
