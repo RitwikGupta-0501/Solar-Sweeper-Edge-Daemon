@@ -29,7 +29,7 @@ TEST_CASE("EvEmergencyStop transitions Inspection to Error", "[fsm][estop]") {
 TEST_CASE("EvEmergencyStop transitions DryClean/WetClean to Error", "[fsm][estop]") {
     BootToIdle();
     EdgeStateMachine::dispatch(EvStart{});
-    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f});
+    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
     REQUIRE(EdgeStateMachine::is_in_state<DryClean>());
 
     EdgeStateMachine::dispatch(EvEmergencyStop{{}, "test"});
@@ -47,7 +47,7 @@ TEST_CASE("Error swallows subsequent events with no state change", "[fsm][estop]
     EdgeStateMachine::dispatch(EvCleanComplete{{}, 0});
     CHECK(EdgeStateMachine::is_in_state<Error>());
 
-    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f});
+    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
     CHECK(EdgeStateMachine::is_in_state<Error>());
 }
 
@@ -76,7 +76,7 @@ TEST_CASE("Race B: a queued EvCleanComplete processed after E-Stop already latch
           "[fsm][estop][race]") {
     BootToIdle();
     EdgeStateMachine::dispatch(EvStart{});
-    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f});
+    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
     REQUIRE(EdgeStateMachine::is_in_state<DryClean>());
 
     g_estop_flag.store(true, std::memory_order_release);
@@ -86,5 +86,14 @@ TEST_CASE("Race B: a queued EvCleanComplete processed after E-Stop already latch
     // The formal event that actually latches Error -- still pending on the
     // real queue in production -- arrives next and is honored normally.
     EdgeStateMachine::dispatch(EvEmergencyStop{{}, "test"});
+    CHECK(EdgeStateMachine::is_in_state<Error>());
+}
+
+TEST_CASE("EvVisionFault during Inspection transitions to Error instead of hanging", "[fsm][estop][vision]") {
+    BootToIdle();
+    EdgeStateMachine::dispatch(EvStart{});
+    REQUIRE(EdgeStateMachine::is_in_state<Inspection>());
+
+    EdgeStateMachine::dispatch(EvVisionFault{{}, "camera timeout"});
     CHECK(EdgeStateMachine::is_in_state<Error>());
 }

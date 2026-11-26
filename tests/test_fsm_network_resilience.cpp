@@ -28,7 +28,7 @@ TEST_CASE("EvNetworkLost during Inspection does not abort the cycle", "[fsm][net
 TEST_CASE("EvNetworkLost during DryClean/WetClean does not abort the cycle", "[fsm][network]") {
     BootToIdle();
     EdgeStateMachine::dispatch(EvStart{});
-    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f});
+    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
     REQUIRE(EdgeStateMachine::is_in_state<DryClean>());
 
     EdgeStateMachine::dispatch(EvNetworkLost{});
@@ -39,7 +39,7 @@ TEST_CASE("A network drop mid-cycle lands the completed cycle in Offline_Idle, n
     BootToIdle();
     EdgeStateMachine::dispatch(EvStart{});
     EdgeStateMachine::dispatch(EvNetworkLost{});
-    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f});
+    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
     REQUIRE(EdgeStateMachine::is_in_state<DryClean>());
 
     EdgeStateMachine::dispatch(EvCleanComplete{{}, 0});
@@ -50,7 +50,7 @@ TEST_CASE("EvNetworkRestored while Offline_Idle returns to Idle", "[fsm][network
     BootToIdle();
     EdgeStateMachine::dispatch(EvStart{});
     EdgeStateMachine::dispatch(EvNetworkLost{});
-    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f});
+    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
     EdgeStateMachine::dispatch(EvCleanComplete{{}, 0});
     REQUIRE(EdgeStateMachine::is_in_state<Offline_Idle>());
 
@@ -65,7 +65,7 @@ TEST_CASE("Network loss then restore before cycle completion still ends in Idle"
     EdgeStateMachine::dispatch(EvStart{});
     EdgeStateMachine::dispatch(EvNetworkLost{});
     EdgeStateMachine::dispatch(EvNetworkRestored{});
-    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f});
+    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.5f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
     EdgeStateMachine::dispatch(EvCleanComplete{{}, 0});
 
     CHECK(EdgeStateMachine::is_in_state<Idle>());

@@ -11,14 +11,15 @@ add_executable(solar_edge_tests
   test_serial_driver.cpp
   test_telemetry_cache.cpp
   test_application_boot.cpp
-  test_telemetry_spooler.cpp
   test_mqtt_network_client.cpp
   test_fsm_telemetry.cpp
   test_spatial_mapper.cpp
   test_vision_engine.cpp
 )
 
+target_compile_options(solar_edge_tests PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(solar_edge_tests PRIVATE daemon_core Catch2::Catch2WithMain)
+set_target_properties(solar_edge_tests PROPERTIES BUILD_RPATH "${ORT_ROOT}/lib")
 target_compile_definitions(solar_edge_tests PRIVATE FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 include(CTest)

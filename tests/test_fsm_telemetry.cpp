@@ -69,6 +69,7 @@ TEST_CASE("FSM state transitions publish telemetry to INetworkClient", "[fsm][te
         CHECK(net.lastStatusSector() == 1);
 
         sse::core::EdgeStateMachine::dispatch(sse::events::EvSectorClear{{}, 1}); // Complete cycle
+        CHECK(net.cleanResultCallCount() == 2);
         CHECK(net.cycleSummaryCallCount() == 1);
         CHECK(net.lastCycleSectors() == 2);
         CHECK(net.lastStatusState() == "Idle");

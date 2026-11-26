@@ -23,13 +23,13 @@ TEST_CASE("Full cycle: Idle -> Inspection -> DryClean -> Inspection -> WetClean 
     EdgeStateMachine::dispatch(EvStart{});
     CHECK(EdgeStateMachine::is_in_state<Inspection>());
 
-    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.9f});
+    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::Dust, 0.9f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
     CHECK(EdgeStateMachine::is_in_state<DryClean>());
 
     EdgeStateMachine::dispatch(EvCleanComplete{{}, 0});
     CHECK(EdgeStateMachine::is_in_state<Inspection>());
 
-    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 1, DebrisType::BirdDropping, 0.95f});
+    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 1, DebrisType::BirdDropping, 0.95f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
     CHECK(EdgeStateMachine::is_in_state<WetClean>());
 
     EdgeStateMachine::dispatch(EvCleanComplete{{}, 1});
@@ -52,12 +52,12 @@ TEST_CASE("Only BirdDropping routes to WetClean; other debris types route to Dry
     for (const DebrisType type : {DebrisType::Dust, DebrisType::Leaf, DebrisType::Unknown}) {
         BootToIdle();
         EdgeStateMachine::dispatch(EvStart{});
-        EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, type, 0.5f});
+        EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, type, 0.5f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
         CHECK(EdgeStateMachine::is_in_state<DryClean>());
     }
 
     BootToIdle();
     EdgeStateMachine::dispatch(EvStart{});
-    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::BirdDropping, 0.5f});
+    EdgeStateMachine::dispatch(EvDebrisDetected{{}, 0, DebrisType::BirdDropping, 0.5f, 0.0f, 0.0f, -1, 0.0f, 0.0f, 0, ""});
     CHECK(EdgeStateMachine::is_in_state<WetClean>());
 }
