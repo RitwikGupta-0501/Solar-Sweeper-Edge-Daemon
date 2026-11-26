@@ -47,7 +47,7 @@ EdgeStateMachine::Context EdgeStateMachine::ctx{};
 
 void EdgeStateMachine::SetContext(iface::IHardwareDriver* hardware, iface::INetworkClient* network,
                                    iface::IVisionEngine* vision, EventQueue* queue, int totalSectors,
-                                   int bootMaxRetries, int bootTimeoutMs) {
+                                   int bootMaxRetries, int bootTimeoutMs, int cleanTimeoutMs) {
     ctx = Context{};
     ctx.hardware = hardware;
     ctx.network = network;
@@ -56,6 +56,7 @@ void EdgeStateMachine::SetContext(iface::IHardwareDriver* hardware, iface::INetw
     ctx.totalSectors = totalSectors;
     ctx.bootMaxRetries = bootMaxRetries;
     ctx.bootTimeoutMs = bootTimeoutMs;
+    ctx.cleanTimeoutMs = cleanTimeoutMs;
 }
 
 void EdgeStateMachine::ResetContextForTesting() {

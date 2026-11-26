@@ -21,7 +21,9 @@ public:
 
     void initialize() override;
     void publishStatus(const std::string& state, int sector) override;
-    void publishDetection(int sector, const std::string& type, float conf, float cameraMs, float infMs) override;
+    void publishDetection(int sector, const std::string& type, float conf, float cameraMs, float infMs,
+                          int targetNozzleId = -1, float physicalXmm = 0.0f,
+                          float physicalYmm = 0.0f, int actuationDelayMs = 0) override;
     void publishCleanResult(int sectorId, bool debrisDetected, const std::string& debrisType,
                             float confidence, const std::string& actionTaken,
                             long long durationMs, bool success) override;
@@ -49,6 +51,8 @@ public:
     std::string lastAlertCode() const;
     std::string lastAlertReason() const;
     std::string lastDetectionType() const;
+    int lastDetectionNozzleId() const;
+    int lastDetectionDelayMs() const;
     float lastCycleDuration() const;
     int lastCycleSectors() const;
 
@@ -75,6 +79,8 @@ private:
     std::string lastAlertCode_;
     std::string lastAlertReason_;
     std::string lastDetectionType_;
+    int lastDetectionNozzleId_ = -1;
+    int lastDetectionDelayMs_ = 0;
     float lastCycleDuration_ = 0.0f;
     int lastCycleSectors_ = 0;
 

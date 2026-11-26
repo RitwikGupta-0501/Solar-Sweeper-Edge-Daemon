@@ -24,7 +24,9 @@ inline std::string DebrisTypeToString(DebrisType type) {
 // later phases won't know the mission-level sector plan either, so keeping
 // it out of the event payloads keeps this contract stable across all phases.
 
-struct EvStart : tinyfsm::Event {};
+struct EvStart : tinyfsm::Event {
+    int startSector = 0;
+};
 
 struct EvDebrisDetected : tinyfsm::Event {
     int sectorId = 0;
@@ -69,6 +71,10 @@ struct EvBootVisionFailed : tinyfsm::Event {
 };
 
 struct EvVisionFault : tinyfsm::Event {
+    std::string reason;
+};
+
+struct EvHardwareWarning : tinyfsm::Event {
     std::string reason;
 };
 

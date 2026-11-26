@@ -36,6 +36,7 @@ public:
         int bootRetryCount = 0;
         int bootMaxRetries = 3;
         int bootTimeoutMs = 5000;
+        int cleanTimeoutMs = 15000;
 
         std::string lastFaultReason;
         std::string lastFaultCode = "ESTOP_TRIGGERED";
@@ -46,7 +47,9 @@ public:
         std::chrono::steady_clock::time_point lastHealthTime{};
         std::chrono::steady_clock::time_point cycleStartTime{};
         std::chrono::steady_clock::time_point sectorStartTime{};
+        std::chrono::steady_clock::time_point cleanStartTime{};
         std::chrono::steady_clock::time_point wetCleanStartTime{};
+        bool cleanCompletedNormally = false;
 
         float pumpUptimeSeconds = 0.0f;
         int birdDroppingCount = 0;
@@ -65,7 +68,7 @@ public:
 
     static void SetContext(iface::IHardwareDriver* hardware, iface::INetworkClient* network,
                            iface::IVisionEngine* vision, EventQueue* queue, int totalSectors,
-                           int bootMaxRetries, int bootTimeoutMs = 5000);
+                           int bootMaxRetries, int bootTimeoutMs = 5000, int cleanTimeoutMs = 15000);
 
     static void ResetContextForTesting();
 
@@ -86,6 +89,12 @@ public:
     virtual void react(events::EvBootHardwareFailed const&) {}
     virtual void react(events::EvBootVisionFailed const&) {}
     virtual void react(events::EvVisionFault const&) {}
+    virtual void react(events::EvHardwareWarning const& event) {
+        util::Logger::Warn("FSM", "Hardware warning: " + event.reason);
+        if (ctx.network) {
+            ctx.network->publishAlert("WARNING", "HARDWARE_WARNING", event.reason);
+        }
+    }
     virtual void react(events::EvTick const&) {}
 
 protected:
@@ -107,10 +116,17 @@ class IdleStateBase : public EdgeStateMachine {
 public:
     using EdgeStateMachine::react;
 
-    void react(events::EvStart const&) override {
+    void react(events::EvStart const& event) override {
         if (IsEstopActive()) {
             util::Logger::Warn("FSM", "discarded EvStart -- estop active");
             return;
+        }
+        int startSector = event.startSector;
+        if (startSector < 0 || startSector >= ctx.totalSectors) {
+            util::Logger::Warn("FSM", "Invalid start_sector " + std::to_string(startSector) +
+                                          " (total_sectors=" + std::to_string(ctx.totalSectors) +
+                                          "); defaulting to 0");
+            startSector = 0;
         }
         ctx.cycleStartTime = std::chrono::steady_clock::now();
         ctx.pumpUptimeSeconds = 0.0f;
@@ -118,7 +134,7 @@ public:
         ctx.dustCount = 0;
         ctx.leafCount = 0;
         ctx.inferenceTimesMs.clear();
-        ctx.currentSectorIndex = 0;
+        ctx.currentSectorIndex = startSector;
         transit<Inspection>();
     }
 
@@ -146,7 +162,7 @@ public:
     using EdgeStateMachine::react;
 
     void exit() override {
-        if (ctx.hardware) {
+        if (!ctx.cleanCompletedNormally && ctx.hardware) {
             ctx.hardware->stopActuators();
         }
     }
@@ -156,6 +172,10 @@ public:
     }
 
     void react(events::EvNetworkRestored const&) override {
+        ctx.networkAvailable = true;
+    }
+
+    void react(events::EvBootNetworkReady const&) override {
         ctx.networkAvailable = true;
     }
 
@@ -173,7 +193,30 @@ public:
             util::Logger::Warn("FSM", "discarded EvCleanComplete -- estop active");
             return;
         }
+        ctx.cleanCompletedNormally = true;
         AdvanceSectorOrFinish();
+    }
+
+protected:
+    bool CheckCleanTimeout() {
+        if (ctx.cleanTimeoutMs <= 0 || ctx.cleanStartTime == std::chrono::steady_clock::time_point{}) {
+            return false;
+        }
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - ctx.cleanStartTime)
+                                   .count();
+        if (elapsedMs >= ctx.cleanTimeoutMs) {
+            util::Logger::Error("FSM", "Cleaning timeout (" + std::to_string(ctx.cleanTimeoutMs) +
+                                           "ms) in sector " + std::to_string(ctx.currentSectorIndex));
+            ctx.lastFaultCode = "CLEAN_TIMEOUT";
+            ctx.lastFaultReason = "actuator clean_complete timeout";
+            if (ctx.hardware) {
+                ctx.hardware->emergencyHalt();
+            }
+            transit<Error>();
+            return true;
+        }
+        return false;
     }
 };
 
@@ -203,7 +246,27 @@ public:
 
     void react(events::EvBootNetworkReady const&) override {
         ctx.networkReady = true;
+        ctx.networkAvailable = true;
         CheckAllReady();
+    }
+
+    void react(events::EvNetworkLost const&) override {
+        ctx.networkReady = false;
+        ctx.networkAvailable = false;
+    }
+
+    void react(events::EvNetworkRestored const&) override {
+        ctx.networkReady = true;
+        ctx.networkAvailable = true;
+    }
+
+    void react(events::EvEmergencyStop const& event) override {
+        ctx.lastFaultCode = "ESTOP_TRIGGERED";
+        ctx.lastFaultReason = event.reason;
+        if (ctx.hardware) {
+            ctx.hardware->emergencyHalt();
+        }
+        transit<Error>();
     }
 
     void react(events::EvBootVisionReady const&) override {
@@ -243,6 +306,7 @@ private:
         if (!ctx.hardwareReady || !ctx.visionReady) {
             return;
         }
+        ctx.networkAvailable = ctx.networkReady;
         if (ctx.networkReady) {
             transit<Idle>();
         } else {
@@ -350,7 +414,9 @@ public:
 
         if (ctx.network) {
             ctx.network->publishDetection(sector, ctx.lastSectorDebrisType,
-                                          event.confidence, event.cameraCaptureMs, event.inferenceTimeMs);
+                                          event.confidence, event.cameraCaptureMs, event.inferenceTimeMs,
+                                          event.targetNozzleId, event.physicalXmm, event.physicalYmm,
+                                          event.actuationDelayMs);
         }
 
         if (isWet) {
@@ -383,6 +449,10 @@ public:
         ctx.networkAvailable = true;
     }
 
+    void react(events::EvBootNetworkReady const&) override {
+        ctx.networkAvailable = true;
+    }
+
     void react(events::EvEmergencyStop const& event) override {
         ctx.lastFaultCode = "ESTOP_TRIGGERED";
         ctx.lastFaultReason = event.reason;
@@ -398,6 +468,8 @@ class DryClean : public CleaningStateBase {
 public:
     void entry() override {
         util::Logger::Info("FSM", "DryClean: sector " + std::to_string(ctx.currentSectorIndex));
+        ctx.cleanCompletedNormally = false;
+        ctx.cleanStartTime = std::chrono::steady_clock::now();
         PublishStateStatus("DryClean", ctx.currentSectorIndex);
         if (ctx.hardware) {
             ctx.hardware->beginDryClean(ctx.currentSectorIndex);
@@ -405,6 +477,9 @@ public:
     }
 
     void react(events::EvTick const&) override {
+        if (CheckCleanTimeout()) {
+            return;
+        }
         HandlePeriodicTelemetry("DryClean", ctx.currentSectorIndex);
     }
 };
@@ -413,7 +488,9 @@ class WetClean : public CleaningStateBase {
 public:
     void entry() override {
         util::Logger::Info("FSM", "WetClean: sector " + std::to_string(ctx.currentSectorIndex));
-        ctx.wetCleanStartTime = std::chrono::steady_clock::now();
+        ctx.cleanCompletedNormally = false;
+        ctx.cleanStartTime = std::chrono::steady_clock::now();
+        ctx.wetCleanStartTime = ctx.cleanStartTime;
         PublishStateStatus("WetClean", ctx.currentSectorIndex);
         if (ctx.hardware) {
             ctx.hardware->beginWetClean(ctx.currentSectorIndex);
@@ -429,6 +506,9 @@ public:
     }
 
     void react(events::EvTick const&) override {
+        if (CheckCleanTimeout()) {
+            return;
+        }
         HandlePeriodicTelemetry("WetClean", ctx.currentSectorIndex);
     }
 };
@@ -450,6 +530,18 @@ public:
         }
     }
 
+    void react(events::EvNetworkLost const&) override {
+        ctx.networkAvailable = false;
+    }
+
+    void react(events::EvNetworkRestored const&) override {
+        ctx.networkAvailable = true;
+    }
+
+    void react(events::EvBootNetworkReady const&) override {
+        ctx.networkAvailable = true;
+    }
+
     void react(events::EvEmergencyCleared const&) override {
         transit<Boot_Init>();
     }
@@ -461,13 +553,34 @@ public:
 
 class Hardware_Fault : public EdgeStateMachine {
 public:
+    using EdgeStateMachine::react;
+
     void entry() override {
         util::Logger::Error("FSM", "Hardware_Fault: boot self-test failed permanently (" +
                                         ctx.lastFaultReason + ")");
+        if (ctx.hardware) {
+            ctx.hardware->stopActuators();
+        }
         PublishStateStatus("Hardware_Fault", -1);
         if (ctx.network) {
             ctx.network->publishAlert("CRITICAL", "BOOT_SELF_TEST_FAILED", ctx.lastFaultReason);
         }
+    }
+
+    void react(events::EvNetworkLost const&) override {
+        ctx.networkAvailable = false;
+    }
+
+    void react(events::EvNetworkRestored const&) override {
+        ctx.networkAvailable = true;
+    }
+
+    void react(events::EvBootNetworkReady const&) override {
+        ctx.networkAvailable = true;
+    }
+
+    void react(events::EvTick const&) override {
+        HandlePeriodicTelemetry("Hardware_Fault", -1);
     }
 };
 

@@ -28,6 +28,7 @@ using EventVariant = std::variant<
     events::EvBootHardwareFailed,
     events::EvBootVisionFailed,
     events::EvVisionFault,
+    events::EvHardwareWarning,
     events::EvTick>;
 
 // Thread-safe MPSC-in-practice queue: the network/hardware/vision mock
