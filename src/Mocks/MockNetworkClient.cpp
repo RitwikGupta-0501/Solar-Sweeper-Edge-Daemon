@@ -56,6 +56,19 @@ void MockNetworkClient::publishDetection(int sector, const std::string& type, fl
     util::Logger::Debug("MockNetworkClient", "publishDetection: " + type + " (sector " + std::to_string(sector) + ")");
 }
 
+void MockNetworkClient::publishCleanResult(int sectorId, bool debrisDetected, const std::string& debrisType,
+                                             float confidence, const std::string& actionTaken,
+                                             long long durationMs, bool success) {
+    (void)debrisDetected;
+    (void)confidence;
+    (void)durationMs;
+    (void)success;
+    publishCallCount_.fetch_add(1, std::memory_order_relaxed);
+    cleanResultCallCount_.fetch_add(1, std::memory_order_relaxed);
+    util::Logger::Debug("MockNetworkClient", "publishCleanResult: sector=" + std::to_string(sectorId) +
+                                                 " debris=" + debrisType + " action=" + actionTaken);
+}
+
 void MockNetworkClient::publishHealth(float cpuTemp, int ramMb) {
     (void)cpuTemp;
     (void)ramMb;
@@ -125,6 +138,10 @@ int MockNetworkClient::statusCallCount() const {
 
 int MockNetworkClient::detectionCallCount() const {
     return detectionCallCount_.load();
+}
+
+int MockNetworkClient::cleanResultCallCount() const {
+    return cleanResultCallCount_.load();
 }
 
 int MockNetworkClient::alertCallCount() const {

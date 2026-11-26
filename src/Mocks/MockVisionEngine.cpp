@@ -98,7 +98,11 @@ void MockVisionEngine::WorkerLoop() {
                 if (result.sectorClear) {
                     queue_.push(events::EvSectorClear{{}, sectorId});
                 } else {
-                    queue_.push(events::EvDebrisDetected{{}, sectorId, result.debrisType, result.confidence});
+                    events::EvDebrisDetected ev;
+                    ev.sectorId = sectorId;
+                    ev.debrisType = result.debrisType;
+                    ev.confidence = result.confidence;
+                    queue_.push(std::move(ev));
                 }
                 break;
             }

@@ -22,6 +22,9 @@ public:
     void initialize() override;
     void publishStatus(const std::string& state, int sector) override;
     void publishDetection(int sector, const std::string& type, float conf, float cameraMs, float infMs) override;
+    void publishCleanResult(int sectorId, bool debrisDetected, const std::string& debrisType,
+                            float confidence, const std::string& actionTaken,
+                            long long durationMs, bool success) override;
     void publishHealth(float cpuTemp, int ramMb) override;
     void publishCycleSummary(float duration, float pumpUptime, int sectors, int bird, int dust, int leaf, float avgInf) override;
     void publishAlert(const std::string& severity, const std::string& code, const std::string& reason) override;
@@ -36,6 +39,7 @@ public:
     int callCount() const;
     int statusCallCount() const;
     int detectionCallCount() const;
+    int cleanResultCallCount() const;
     int alertCallCount() const;
     int cycleSummaryCallCount() const;
 
@@ -60,6 +64,7 @@ private:
     std::atomic<int> publishCallCount_{0};
     std::atomic<int> statusCallCount_{0};
     std::atomic<int> detectionCallCount_{0};
+    std::atomic<int> cleanResultCallCount_{0};
     std::atomic<int> alertCallCount_{0};
     std::atomic<int> cycleSummaryCallCount_{0};
 

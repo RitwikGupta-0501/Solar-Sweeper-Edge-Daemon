@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <thread>
 
 #include "solaredge/Config/Config.h"
@@ -33,6 +34,8 @@ public:
 
 private:
     void ConsoleLoop();
+    void HandleConsoleLine(const std::string& line);
+    void StopConsoleThread();
     static void PrintConsoleHelp();
 
     config::Config config_;
@@ -43,6 +46,7 @@ private:
     std::unique_ptr<iface::INetworkClient> network_;
     std::unique_ptr<iface::IVisionEngine> vision_;
 
+    int shutdownPipe_[2]{-1, -1};
     std::thread consoleThread_;
 };
 

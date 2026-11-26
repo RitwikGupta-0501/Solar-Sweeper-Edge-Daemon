@@ -32,6 +32,11 @@ struct EvDebrisDetected : tinyfsm::Event {
     float confidence = 0.0f;
     float cameraCaptureMs = 0.0f;
     float inferenceTimeMs = 0.0f;
+    int targetNozzleId = -1;
+    float physicalXmm = 0.0f;
+    float physicalYmm = 0.0f;
+    int actuationDelayMs = 0;
+    std::string action;
 };
 
 struct EvSectorClear : tinyfsm::Event {
@@ -62,5 +67,11 @@ struct EvBootHardwareFailed : tinyfsm::Event {
 struct EvBootVisionFailed : tinyfsm::Event {
     std::string reason;
 };
+
+struct EvVisionFault : tinyfsm::Event {
+    std::string reason;
+};
+
+struct EvTick : tinyfsm::Event {};
 
 } // namespace sse::events
