@@ -28,13 +28,16 @@ public:
     void shutdown() override;
 
 private:
+    bool openAndConfigurePort();
+    void closePortOnIoThread();
     void startRead();
     void doReadBytes();
     void doReadLine();
+    void handleReadError(const asio::error_code& ec);
     void handleIncomingByte(uint8_t byte);
     void processLine(const std::string& line);
-    void postWriteBytes(std::vector<uint8_t> bytes);
-    void postWriteString(std::string cmd);
+    void postWriteBytes(std::vector<uint8_t> bytes, bool guardEstop = false);
+    void postWriteString(std::string cmd, bool guardEstop = false);
     void writeBytesOnIoThread(const std::vector<uint8_t>& bytes);
 
     core::EventQueue& queue_;
