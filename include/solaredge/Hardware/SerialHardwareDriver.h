@@ -1,8 +1,11 @@
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <asio.hpp>
 
@@ -25,20 +28,30 @@ public:
     void shutdown() override;
 
 private:
-    void doRead();
+    void startRead();
+    void doReadBytes();
+    void doReadLine();
+    void handleIncomingByte(uint8_t byte);
     void processLine(const std::string& line);
-    void sendCommand(const std::string& cmd);
+    void postWriteBytes(std::vector<uint8_t> bytes);
+    void postWriteString(std::string cmd);
+    void writeBytesOnIoThread(const std::vector<uint8_t>& bytes);
 
     core::EventQueue& queue_;
     config::SerialConfig config_;
 
     asio::io_context ioContext_;
+    asio::executor_work_guard<asio::io_context::executor_type> workGuard_;
     asio::serial_port serialPort_;
+    asio::steady_timer selfTestTimer_;
     std::thread ioThread_;
 
     asio::streambuf readBuf_;
-    
+    std::array<uint8_t, 256> byteBuf_{};
+
     std::atomic<bool> isShuttingDown_{false};
+    std::atomic<bool> awaitingSelfTest_{false};
+    std::atomic<int> activeSectorId_{0};
 };
 
 } // namespace sse::hw

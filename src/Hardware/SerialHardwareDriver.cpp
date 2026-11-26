@@ -1,30 +1,53 @@
 #include "solaredge/Hardware/SerialHardwareDriver.h"
 
-#include <iostream>
-#include <string>
+#include <chrono>
+#include <iomanip>
+#include <sstream>
+#include <utility>
 
 #include "solaredge/Core/Events.h"
 #include "solaredge/Core/EstopFlag.h"
-#include "solaredge/Core/ShutdownFlag.h"
 #include "solaredge/Util/Logger.h"
 
 namespace sse::hw {
 
+namespace {
+
+std::string TrimWhitespace(const std::string& s) {
+    const auto first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        return "";
+    }
+    const auto last = s.find_last_not_of(" \t\r\n");
+    return s.substr(first, last - first + 1);
+}
+
+std::string FormatHexByte(uint8_t b) {
+    std::ostringstream oss;
+    oss << "0x" << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << static_cast<int>(b);
+    return oss.str();
+}
+
+} // namespace
+
 SerialHardwareDriver::SerialHardwareDriver(core::EventQueue& queue, config::SerialConfig config)
     : queue_(queue),
-      config_(config),
-      serialPort_(ioContext_) {
-    
-    util::Logger::Info("SerialHW", "Opening serial port: " + config_.devicePath + " at " + std::to_string(config_.baudRate) + " baud");
+      config_(std::move(config)),
+      workGuard_(asio::make_work_guard(ioContext_)),
+      serialPort_(ioContext_),
+      selfTestTimer_(ioContext_) {
+    util::Logger::Info("SerialHW", "Opening serial port: " + config_.devicePath + " at " +
+                                       std::to_string(config_.baudRate) + " baud (mode=" +
+                                       config_.protocolMode + ")");
     try {
         serialPort_.open(config_.devicePath);
-        serialPort_.set_option(asio::serial_port_base::baud_rate(config_.baudRate));
+        serialPort_.set_option(asio::serial_port_base::baud_rate(static_cast<unsigned int>(config_.baudRate)));
         serialPort_.set_option(asio::serial_port_base::character_size(8));
         serialPort_.set_option(asio::serial_port_base::stop_bits(asio::serial_port_base::stop_bits::one));
         serialPort_.set_option(asio::serial_port_base::parity(asio::serial_port_base::parity::none));
         serialPort_.set_option(asio::serial_port_base::flow_control(asio::serial_port_base::flow_control::none));
-        
-        doRead();
+
+        startRead();
         ioThread_ = std::thread([this]() { ioContext_.run(); });
     } catch (const std::exception& e) {
         util::Logger::Error("SerialHW", "Failed to open serial port: " + std::string(e.what()));
@@ -36,109 +59,257 @@ SerialHardwareDriver::~SerialHardwareDriver() {
 }
 
 void SerialHardwareDriver::requestSelfTest() {
-    // In a real scenario, this might ping the Arduino. Here, we just send a boot ready event 
-    // immediately or wait for the Arduino to send an 'R' (Ready) byte.
-    // For now, let's assume the Arduino is ready if the port is open.
-    if (serialPort_.is_open()) {
-        queue_.push(events::EvBootHardwareReady{});
-    } else {
-        queue_.push(events::EvBootHardwareFailed{{}, "Port failed to open"});
+    if (!serialPort_.is_open() || isShuttingDown_.load()) {
+        queue_.push(events::EvBootHardwareFailed{{}, "Serial port failed to open"});
+        return;
     }
+
+    asio::post(ioContext_, [this]() {
+        if (isShuttingDown_.load() || !serialPort_.is_open()) {
+            return;
+        }
+        awaitingSelfTest_.store(true);
+        selfTestTimer_.expires_after(std::chrono::milliseconds(config_.timeoutMs));
+        selfTestTimer_.async_wait([this](const asio::error_code& ec) {
+            if (!ec && awaitingSelfTest_.exchange(false) && !isShuttingDown_.load()) {
+                util::Logger::Error("SerialHW", "Hardware self-test ping timed out (" +
+                                                    std::to_string(config_.timeoutMs) + "ms)");
+                queue_.push(events::EvBootHardwareFailed{{}, "Arduino ping timeout"});
+            }
+        });
+
+        if (config_.protocolMode == "ascii_line") {
+            writeBytesOnIoThread({'P', '\n'});
+        } else {
+            writeBytesOnIoThread({config_.commands.ping});
+        }
+    });
 }
 
 void SerialHardwareDriver::beginDryClean(int sectorId) {
-    sendCommand("D" + std::to_string(sectorId) + "\n");
+    if (core::IsEstopActive()) {
+        util::Logger::Warn("SerialHW", "Blocked beginDryClean -- E-Stop active");
+        return;
+    }
+    activeSectorId_.store(sectorId, std::memory_order_relaxed);
+    if (config_.protocolMode == "ascii_line") {
+        postWriteString("D" + std::to_string(sectorId) + "\n");
+    } else {
+        postWriteBytes({config_.commands.dryClean});
+    }
 }
 
 void SerialHardwareDriver::beginWetClean(int sectorId) {
-    sendCommand("W" + std::to_string(sectorId) + "\n");
+    if (core::IsEstopActive()) {
+        util::Logger::Warn("SerialHW", "Blocked beginWetClean -- E-Stop active");
+        return;
+    }
+    activeSectorId_.store(sectorId, std::memory_order_relaxed);
+    if (config_.protocolMode == "ascii_line") {
+        postWriteString("W" + std::to_string(sectorId) + "\n");
+    } else {
+        postWriteBytes({config_.commands.wetClean});
+    }
 }
 
 void SerialHardwareDriver::stopActuators() {
-    sendCommand("H\n");
+    if (config_.protocolMode == "ascii_line") {
+        postWriteString("H\n");
+    } else {
+        postWriteBytes({config_.commands.emergencyHalt});
+    }
 }
 
 void SerialHardwareDriver::emergencyHalt() {
-    sendCommand("H\n");
+    core::g_estop_flag.store(true, std::memory_order_release);
+    if (config_.protocolMode == "ascii_line") {
+        postWriteString("H\n");
+    } else {
+        postWriteBytes({config_.commands.emergencyHalt});
+    }
 }
 
 void SerialHardwareDriver::shutdown() {
     if (isShuttingDown_.exchange(true)) {
         return;
     }
-    
+
     util::Logger::Info("SerialHW", "Shutting down serial driver");
-    
-    if (serialPort_.is_open()) {
+
+    asio::post(ioContext_, [this]() {
         asio::error_code ec;
-        serialPort_.cancel(ec);
-        serialPort_.close(ec);
-    }
-    
-    ioContext_.stop();
+        selfTestTimer_.cancel();
+        if (serialPort_.is_open()) {
+            serialPort_.cancel(ec);
+            serialPort_.close(ec);
+        }
+    });
+
+    workGuard_.reset();
     if (ioThread_.joinable()) {
         ioThread_.join();
     }
 }
 
-void SerialHardwareDriver::sendCommand(const std::string& cmd) {
-    if (!serialPort_.is_open()) return;
-    
+void SerialHardwareDriver::postWriteBytes(std::vector<uint8_t> bytes) {
+    if (isShuttingDown_.load() || !serialPort_.is_open()) {
+        return;
+    }
+    asio::post(ioContext_, [this, data = std::move(bytes)]() {
+        writeBytesOnIoThread(data);
+    });
+}
+
+void SerialHardwareDriver::postWriteString(std::string cmd) {
+    std::vector<uint8_t> bytes(cmd.begin(), cmd.end());
+    postWriteBytes(std::move(bytes));
+}
+
+void SerialHardwareDriver::writeBytesOnIoThread(const std::vector<uint8_t>& bytes) {
+    if (!serialPort_.is_open() || isShuttingDown_.load() || bytes.empty()) {
+        return;
+    }
     asio::error_code ec;
-    asio::write(serialPort_, asio::buffer(cmd), ec);
+    asio::write(serialPort_, asio::buffer(bytes), ec);
     if (ec) {
         util::Logger::Error("SerialHW", "Write error: " + ec.message());
     }
 }
 
-void SerialHardwareDriver::doRead() {
+void SerialHardwareDriver::startRead() {
+    if (config_.protocolMode == "ascii_line") {
+        doReadLine();
+    } else {
+        doReadBytes();
+    }
+}
+
+void SerialHardwareDriver::doReadBytes() {
     if (!serialPort_.is_open() || isShuttingDown_.load()) {
         return;
     }
-    
-    asio::async_read_until(serialPort_, readBuf_, '\n',
+
+    serialPort_.async_read_some(
+        asio::buffer(byteBuf_),
         [this](asio::error_code ec, std::size_t bytesTransferred) {
+            if (!ec) {
+                for (std::size_t i = 0; i < bytesTransferred; ++i) {
+                    handleIncomingByte(byteBuf_[i]);
+                }
+                doReadBytes();
+            } else if (ec != asio::error::operation_aborted && !isShuttingDown_.load()) {
+                util::Logger::Error("SerialHW", "Read error: " + ec.message());
+                if (awaitingSelfTest_.exchange(false)) {
+                    selfTestTimer_.cancel();
+                    queue_.push(events::EvBootHardwareFailed{{}, "Serial read error: " + ec.message()});
+                } else {
+                    core::g_estop_flag.store(true, std::memory_order_release);
+                    queue_.push(events::EvEmergencyStop{{}, "serial_disconnect: " + ec.message()});
+                }
+            }
+        });
+}
+
+void SerialHardwareDriver::handleIncomingByte(uint8_t byte) {
+    const auto it = config_.interrupts.find(byte);
+    if (it == config_.interrupts.end()) {
+        util::Logger::Warn("SerialHW", "Unknown serial byte received: " + FormatHexByte(byte));
+        return;
+    }
+
+    const auto& def = it->second;
+    if (def.eventType == "estop") {
+        core::g_estop_flag.store(true, std::memory_order_release);
+        queue_.push(events::EvEmergencyStop{{}, def.reason.empty() ? "serial_estop" : def.reason});
+    } else if (def.eventType == "clean_complete") {
+        queue_.push(events::EvCleanComplete{{}, activeSectorId_.load(std::memory_order_relaxed)});
+    } else if (def.eventType == "ack_ping") {
+        if (awaitingSelfTest_.exchange(false)) {
+            selfTestTimer_.cancel();
+        }
+        queue_.push(events::EvBootHardwareReady{});
+    } else if (def.eventType == "ack") {
+        util::Logger::Debug("SerialHW", "Received ACK (" + FormatHexByte(byte) + ")");
+    } else if (def.eventType == "warning") {
+        util::Logger::Warn("SerialHW", "Hardware warning (" + FormatHexByte(byte) + "): " + def.reason);
+    } else {
+        util::Logger::Warn("SerialHW", "Unhandled interrupt event type '" + def.eventType + "'");
+    }
+}
+
+void SerialHardwareDriver::doReadLine() {
+    if (!serialPort_.is_open() || isShuttingDown_.load()) {
+        return;
+    }
+
+    asio::async_read_until(
+        serialPort_, readBuf_, '\n',
+        [this](asio::error_code ec, std::size_t /*bytesTransferred*/) {
             if (!ec) {
                 std::istream is(&readBuf_);
                 std::string line;
                 std::getline(is, line);
-                
-                // Remove trailing \r if present
+
                 if (!line.empty() && line.back() == '\r') {
                     line.pop_back();
                 }
-                
+
                 processLine(line);
-                doRead(); // continue reading
-            } else if (ec != asio::error::operation_aborted) {
+                doReadLine();
+            } else if (ec != asio::error::operation_aborted && !isShuttingDown_.load()) {
                 util::Logger::Error("SerialHW", "Read error: " + ec.message());
-                // For a production system, we'd probably try to reconnect. 
-                // For this capstone, we will just stop reading and maybe trigger an error.
+                if (awaitingSelfTest_.exchange(false)) {
+                    selfTestTimer_.cancel();
+                    queue_.push(events::EvBootHardwareFailed{{}, "Serial read error: " + ec.message()});
+                } else {
+                    core::g_estop_flag.store(true, std::memory_order_release);
+                    queue_.push(events::EvEmergencyStop{{}, "serial_disconnect: " + ec.message()});
+                }
             }
         });
 }
 
 void SerialHardwareDriver::processLine(const std::string& line) {
-    if (line.empty()) return;
-    
-    char type = line[0];
-    std::string payload = line.length() > 1 ? line.substr(1) : "";
-    
+    if (line.empty()) {
+        return;
+    }
+
+    const char type = line[0];
+    const std::string payload = TrimWhitespace(line.length() > 1 ? line.substr(1) : "");
+
     switch (type) {
         case 'R':
+            if (awaitingSelfTest_.exchange(false)) {
+                selfTestTimer_.cancel();
+            }
             queue_.push(events::EvBootHardwareReady{});
             break;
         case 'E':
-            // The atomic flag is set first (simulating the fast path)
             core::g_estop_flag.store(true, std::memory_order_release);
             queue_.push(events::EvEmergencyStop{{}, payload.empty() ? "arduino_estop" : payload});
             break;
         case 'C': {
-            int sector = 0;
-            try { sector = std::stoi(payload); } catch(...) {}
+            int sector = activeSectorId_.load(std::memory_order_relaxed);
+            if (!payload.empty()) {
+                try {
+                    sector = std::stoi(payload);
+                } catch (...) {
+                    util::Logger::Warn("SerialHW", "Invalid sector payload in 'C' line: " + payload);
+                }
+            }
             queue_.push(events::EvCleanComplete{{}, sector});
             break;
         }
+        case 'A':
+            if (payload == "0") {
+                if (awaitingSelfTest_.exchange(false)) {
+                    selfTestTimer_.cancel();
+                }
+                queue_.push(events::EvBootHardwareReady{});
+            } else {
+                util::Logger::Debug("SerialHW", "ASCII ACK: " + line);
+            }
+            break;
         default:
             util::Logger::Warn("SerialHW", "Unknown Arduino message: " + line);
             break;
