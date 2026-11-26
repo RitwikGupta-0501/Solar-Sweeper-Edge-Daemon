@@ -22,6 +22,7 @@ struct SystemConfig {
     std::size_t queueCapacityHint = 1024;
     int bootTimeoutMs = 5000;
     int bootMaxRetries = 3;
+    int cleanTimeoutMs = 15000;
 };
 
 struct MockConfig {
