@@ -56,7 +56,7 @@ When launched in console mode, you can type live commands into stdin to drive th
 
 ## 3. Automated Test Suite (Catch2 v3)
 
-Run all 40 automated unit and integration tests via `ctest`:
+Run all 58 automated unit and integration tests via `ctest`:
 
 ```bash
 ctest --test-dir build --output-on-failure

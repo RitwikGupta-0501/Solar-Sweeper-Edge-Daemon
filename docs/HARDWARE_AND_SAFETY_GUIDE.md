@@ -32,7 +32,7 @@ graph LR
 
 ## 2. POSIX Serial Driver Implementation
 
-The HAL is implemented in [SerialHardwareDriver.cpp](file:///mnt/data/Backups/Documents/Capstone/codebase/src/Hardware/SerialHardwareDriver.cpp) using direct Linux POSIX system calls (`termios.h`, `fcntl.h`, `unistd.h`):
+The HAL is implemented in [SerialHardwareDriver.cpp](../src/Hardware/SerialHardwareDriver.cpp) using ASIO serial I/O (`asio::serial_port`) supporting configurable `single_byte` and `ascii_line` modes:
 
 1. **Non-Blocking Descriptor with Timeout:**
    * Opened with `O_RDWR | O_NOCTTY | O_NONBLOCK`.
@@ -96,7 +96,7 @@ if (def.eventType == "estop") {
 
 ## 5. Production Deployment (Systemd Service)
 
-The daemon includes a production systemd unit file at [config/edge-daemon.service](file:///mnt/data/Backups/Documents/Capstone/codebase/config/edge-daemon.service):
+The daemon includes a production systemd unit file at [config/edge-daemon.service](../config/edge-daemon.service):
 
 ```ini
 [Unit]
@@ -113,6 +113,8 @@ Restart=always
 RestartSec=3
 KillSignal=SIGTERM
 TimeoutStopSec=5
+StateDirectory=edge-daemon
+ReadWritePaths=/var/lib/edge-daemon
 
 [Install]
 WantedBy=multi-user.target
@@ -120,8 +122,9 @@ WantedBy=multi-user.target
 
 ### Deployment Steps on Raspberry Pi
 ```bash
-# Copy binary and configuration
-sudo cp build/solar_edge_daemon /opt/solar-edge-daemon/bin/
+# Install binary, bundled libonnxruntime.so ($ORIGIN/../lib RPATH), and config
+sudo cmake --install build --prefix /opt/solar-edge-daemon
+sudo mkdir -p /etc/solar-edge-daemon
 sudo cp config/daemon.config.json /etc/solar-edge-daemon/
 
 # Install and enable service
