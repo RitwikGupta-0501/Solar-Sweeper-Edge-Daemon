@@ -24,8 +24,9 @@ public:
     // Calculates which nozzle (0 to totalNozzles-1) covers the given transverse vertical coordinate
     int selectNozzle(float physicalYmm) const;
 
-    // Calculates actuation delay (in milliseconds) from longitudinal offset (0 = optical horizon, lookAheadMm = nozzle plane)
-    int calculateActuationDelayMs(float physicalXmm) const;
+    // Calculates actuation delay (in milliseconds) from longitudinal offset (0 = optical horizon, lookAheadMm = nozzle plane),
+    // subtracting elapsed capture + inference processing time before clamping to >= 0.
+    int calculateActuationDelayMs(float physicalXmm, float elapsedProcessingMs = 0.0f) const;
 
     // Accessors
     int cameraWidth() const { return cameraWidth_; }

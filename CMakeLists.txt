@@ -108,6 +108,7 @@ add_library(daemon_core STATIC
   src/Mocks/MockVisionEngine.cpp
   src/Network/MqttNetworkClient.cpp
   src/Vision/V4L2CameraPipeline.cpp
+  src/Vision/SimSocketCameraSource.cpp
   src/Vision/SpatialCoordinateMapper.cpp
   src/Vision/OnnxVisionEngine.cpp
   src/App/Application.cpp
@@ -142,6 +143,19 @@ install(DIRECTORY ${ORT_ROOT}/lib/ DESTINATION lib
   FILES_MATCHING PATTERN "libonnxruntime.so*")
 install(FILES config/daemon.config.json DESTINATION etc/solar-edge-daemon)
 install(FILES config/edge-daemon.service DESTINATION lib/systemd/system)
+install(DIRECTORY models/ DESTINATION models FILES_MATCHING PATTERN "*.onnx")
+
+option(BUILD_BENCHMARKS "Build inference benchmarks" OFF)
+if(BUILD_BENCHMARKS)
+  add_executable(solar_edge_bench benchmarks/bench_cascade_inference.cpp)
+  target_compile_options(solar_edge_bench PRIVATE -Wall -Wextra -Wpedantic)
+  target_link_libraries(solar_edge_bench PRIVATE daemon_core)
+  set_target_properties(solar_edge_bench PROPERTIES
+    BUILD_RPATH "${ORT_ROOT}/lib"
+    INSTALL_RPATH "$ORIGIN/../lib"
+    BUILD_WITH_INSTALL_RPATH OFF
+  )
+endif()
 
 enable_testing()
 add_subdirectory(tests)

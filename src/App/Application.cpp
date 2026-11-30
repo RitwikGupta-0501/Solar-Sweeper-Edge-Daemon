@@ -106,7 +106,11 @@ int Application::run() {
                                        config_.system().totalSectors,
                                        config_.system().bootMaxRetries,
                                        config_.system().bootTimeoutMs,
-                                       config_.system().cleanTimeoutMs);
+                                       config_.system().cleanTimeoutMs,
+                                       config_.system().inspectionTimeoutMs,
+                                       config_.system().operationMode,
+                                       config_.system().sweepDedupDistanceMm,
+                                       config_.system().sweepDedupCooldownMs);
     core::EdgeStateMachine::start();
 
     if (enableConsole_) {

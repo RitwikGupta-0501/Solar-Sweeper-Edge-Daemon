@@ -23,6 +23,10 @@ struct SystemConfig {
     int bootTimeoutMs = 5000;
     int bootMaxRetries = 3;
     int cleanTimeoutMs = 15000;
+    std::string operationMode = "sector_stepped"; // "sector_stepped" | "continuous_sweep"
+    int inspectionTimeoutMs = 5000;
+    float sweepDedupDistanceMm = 150.0f;
+    int sweepDedupCooldownMs = 1500;
 };
 
 struct MockConfig {
@@ -39,6 +43,7 @@ struct MockConfig {
 struct SerialCommands {
     uint8_t dryClean = 0x01;
     uint8_t wetClean = 0x02;
+    uint8_t stopActuators = 0x03;
     uint8_t emergencyHalt = 0xFF;
     uint8_t ping = 0x00;
 };
@@ -83,8 +88,19 @@ struct VisionClassDef {
     std::string action; // "dry_clean", "wet_clean", "none"
 };
 
+struct CameraConfig {
+    std::string sourceType = "v4l2"; // "v4l2" | "sim_socket"
+    std::string simSocketPath = "/tmp/solar_sim_cam.sock";
+};
+
 struct VisionConfig {
     std::string modelPath = "models/debris_detector.onnx";
+    bool enableGatekeeper = true;
+    std::string gatekeeperModelPath = "models/mobilenet_binary_int8.onnx";
+    float gatekeeperThreshold = 0.20f;
+    std::string resizeMode = "stretch"; // "stretch" | "letterbox"
+    bool requireStage2Detections = true;
+    int debounceFrames = 1;
     std::string cameraDevice = "/dev/video0";
     int cameraIndex = 0;
     int imageWidth = 1920;
@@ -111,6 +127,7 @@ public:
     const MockConfig& mock() const { return mock_; }
     const MqttConfig& mqtt() const { return mqtt_; }
     const SerialConfig& serial() const { return serial_; }
+    const CameraConfig& camera() const { return camera_; }
     const VisionConfig& vision() const { return vision_; }
 
 private:
@@ -118,6 +135,7 @@ private:
     MockConfig mock_;
     MqttConfig mqtt_;
     SerialConfig serial_;
+    CameraConfig camera_;
     VisionConfig vision_;
 };
 

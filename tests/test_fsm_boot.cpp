@@ -71,8 +71,8 @@ TEST_CASE("Boot_Init retries vision on EvBootVisionFailed and enforces boot_time
     struct SpyHardware : sse::iface::IHardwareDriver {
         int selfTestCalls = 0;
         void requestSelfTest() override { selfTestCalls++; }
-        void beginDryClean(int) override {}
-        void beginWetClean(int) override {}
+        void beginDryClean(const sse::iface::CleanCommand&) override {}
+        void beginWetClean(const sse::iface::CleanCommand&) override {}
         void stopActuators() override {}
         void emergencyHalt() override {}
         void shutdown() override {}
@@ -118,8 +118,8 @@ TEST_CASE("Hardware_Fault parks actuators on entry and continues publishing peri
     struct SpyHardware : sse::iface::IHardwareDriver {
         int stopCalls = 0;
         void requestSelfTest() override {}
-        void beginDryClean(int) override {}
-        void beginWetClean(int) override {}
+        void beginDryClean(const sse::iface::CleanCommand&) override {}
+        void beginWetClean(const sse::iface::CleanCommand&) override {}
         void stopActuators() override { stopCalls++; }
         void emergencyHalt() override {}
         void shutdown() override {}
@@ -132,7 +132,7 @@ TEST_CASE("Hardware_Fault parks actuators on entry and continues publishing peri
         void publishDetection(int, const std::string&, float, float, float, int, float, float, int) override {}
         void publishCleanResult(int, bool, const std::string&, float, const std::string&, long long, bool) override {}
         void publishHealth(float, int) override { healthCalls++; }
-        void publishCycleSummary(float, float, int, int, int, int, float) override {}
+        void publishCycleSummary(float, float, int, int, int, int, int, int, float) override {}
         void publishAlert(const std::string&, const std::string&, const std::string&) override {}
         bool isConnected() const override { return true; }
         void shutdown() override {}

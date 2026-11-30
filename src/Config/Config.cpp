@@ -136,6 +136,27 @@ SystemConfig ParseSystemConfig(const json& root) {
     }
     cfg.cleanTimeoutMs = cleanTimeoutMs;
 
+    cfg.operationMode = OptionalString(section, "system", "operation_mode", cfg.operationMode);
+    if (cfg.operationMode != "sector_stepped" && cfg.operationMode != "continuous_sweep") {
+        throw ConfigError("system.operation_mode: expected 'sector_stepped' or 'continuous_sweep', got '" +
+                          cfg.operationMode + "'");
+    }
+
+    cfg.inspectionTimeoutMs = OptionalInt(section, "system", "inspection_timeout_ms", cfg.inspectionTimeoutMs);
+    if (cfg.inspectionTimeoutMs <= 0) {
+        throw ConfigError("system.inspection_timeout_ms: must be > 0");
+    }
+
+    cfg.sweepDedupDistanceMm = OptionalFloat(section, "system", "sweep_dedup_distance_mm", cfg.sweepDedupDistanceMm);
+    if (cfg.sweepDedupDistanceMm < 0.0f) {
+        throw ConfigError("system.sweep_dedup_distance_mm: must be >= 0");
+    }
+
+    cfg.sweepDedupCooldownMs = OptionalInt(section, "system", "sweep_dedup_cooldown_ms", cfg.sweepDedupCooldownMs);
+    if (cfg.sweepDedupCooldownMs < 0) {
+        throw ConfigError("system.sweep_dedup_cooldown_ms: must be >= 0");
+    }
+
     return cfg;
 }
 
@@ -246,8 +267,8 @@ SerialConfig ParseSerialConfig(const json& root) {
         throw ConfigError("serial.timeout_ms: must be > 0");
     }
     cfg.protocolMode = OptionalString(section, "serial", "protocol_mode", cfg.protocolMode);
-    if (cfg.protocolMode != "single_byte" && cfg.protocolMode != "ascii_line") {
-        throw ConfigError("serial.protocol_mode: expected 'single_byte' or 'ascii_line', got '" +
+    if (cfg.protocolMode != "single_byte" && cfg.protocolMode != "ascii_line" && cfg.protocolMode != "framed_packet") {
+        throw ConfigError("serial.protocol_mode: expected 'single_byte', 'ascii_line', or 'framed_packet', got '" +
                           cfg.protocolMode + "'");
     }
 
@@ -265,6 +286,7 @@ SerialConfig ParseSerialConfig(const json& root) {
         };
         parseRequiredByte(cmds, "dry_clean", cfg.commands.dryClean);
         parseRequiredByte(cmds, "wet_clean", cfg.commands.wetClean);
+        parseRequiredByte(cmds, "stop_actuators", cfg.commands.stopActuators);
         parseRequiredByte(cmds, "emergency_halt", cfg.commands.emergencyHalt);
         parseRequiredByte(cmds, "ping", cfg.commands.ping);
     }
@@ -300,10 +322,45 @@ SerialConfig ParseSerialConfig(const json& root) {
     return cfg;
 }
 
+CameraConfig ParseCameraConfig(const json& root) {
+    CameraConfig cfg;
+    if (!root.contains("camera")) {
+        return cfg;
+    }
+    if (!root.at("camera").is_object()) {
+        throw ConfigError("camera: expected object");
+    }
+    const json& section = root.at("camera");
+    cfg.sourceType = OptionalString(section, "camera", "source_type", cfg.sourceType);
+    if (cfg.sourceType != "v4l2" && cfg.sourceType != "sim_socket") {
+        throw ConfigError("camera.source_type: expected 'v4l2' or 'sim_socket', got '" + cfg.sourceType + "'");
+    }
+    cfg.simSocketPath = OptionalString(section, "camera", "sim_socket_path", cfg.simSocketPath);
+    if (cfg.sourceType == "sim_socket" && cfg.simSocketPath.empty()) {
+        throw ConfigError("camera.sim_socket_path: must not be empty when source_type is 'sim_socket'");
+    }
+    return cfg;
+}
+
 VisionConfig ParseVisionConfig(const json& root) {
     const json& section = RequireSection(root, "vision");
     VisionConfig cfg;
     cfg.modelPath = OptionalString(section, "vision", "model_path", cfg.modelPath);
+    cfg.enableGatekeeper = OptionalBool(section, "vision", "enable_gatekeeper", cfg.enableGatekeeper);
+    cfg.gatekeeperModelPath = OptionalString(section, "vision", "gatekeeper_model_path", cfg.gatekeeperModelPath);
+    cfg.gatekeeperThreshold = OptionalFloat(section, "vision", "gatekeeper_threshold", cfg.gatekeeperThreshold);
+    if (cfg.gatekeeperThreshold < 0.0f || cfg.gatekeeperThreshold > 1.0f) {
+        throw ConfigError("vision.gatekeeper_threshold: must be in [0.0, 1.0]");
+    }
+    cfg.resizeMode = OptionalString(section, "vision", "resize_mode", cfg.resizeMode);
+    if (cfg.resizeMode != "stretch" && cfg.resizeMode != "letterbox") {
+        throw ConfigError("vision.resize_mode: expected 'stretch' or 'letterbox', got '" + cfg.resizeMode + "'");
+    }
+    cfg.requireStage2Detections = OptionalBool(section, "vision", "require_stage2_detections", cfg.requireStage2Detections);
+    cfg.debounceFrames = OptionalInt(section, "vision", "debounce_frames", cfg.debounceFrames);
+    if (cfg.debounceFrames < 1) {
+        throw ConfigError("vision.debounce_frames: must be >= 1");
+    }
     cfg.cameraIndex = OptionalInt(section, "vision", "camera_index", cfg.cameraIndex);
     if (cfg.cameraIndex < 0) {
         throw ConfigError("vision.camera_index: must be >= 0");
@@ -397,6 +454,7 @@ Config Config::LoadFromFile(const std::string& path) {
     cfg.mock_ = ParseMockConfig(root);
     cfg.mqtt_ = ParseMqttConfig(root);
     cfg.serial_ = ParseSerialConfig(root);
+    cfg.camera_ = ParseCameraConfig(root);
     cfg.vision_ = ParseVisionConfig(root);
     return cfg;
 }

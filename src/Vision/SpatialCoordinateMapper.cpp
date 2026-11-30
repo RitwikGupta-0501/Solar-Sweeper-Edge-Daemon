@@ -6,18 +6,6 @@
 
 namespace sse::vision {
 
-namespace {
-
-events::DebrisType DebrisTypeFromName(const std::string& name) {
-    if (name == "dust") return events::DebrisType::Dust;
-    if (name == "leaf") return events::DebrisType::Leaf;
-    if (name == "bird_dropping") return events::DebrisType::BirdDropping;
-    if (name == "none") return events::DebrisType::None;
-    return events::DebrisType::Unknown;
-}
-
-} // namespace
-
 SpatialCoordinateMapper::SpatialCoordinateMapper(int cameraWidth, int cameraHeight,
                                                  float panelHeightM, float lookAheadM,
                                                  int totalNozzles, float gantrySpeedMps,
@@ -38,14 +26,28 @@ SpatialCoordinateMapper::SpatialCoordinateMapper(int cameraWidth, int cameraHeig
 
 BoundingBox SpatialCoordinateMapper::invertLetterbox(const BoundingBox& netBox,
                                                      const PreprocessingParams& prep) const {
-    if (prep.scale <= 0.0f) {
-        return netBox;
-    }
+    float x1 = netBox.x1;
+    float y1 = netBox.y1;
+    float x2 = netBox.x2;
+    float y2 = netBox.y2;
 
-    float x1 = (netBox.x1 - prep.padX) / prep.scale;
-    float y1 = (netBox.y1 - prep.padY) / prep.scale;
-    float x2 = (netBox.x2 - prep.padX) / prep.scale;
-    float y2 = (netBox.y2 - prep.padY) / prep.scale;
+    if (prep.isStretch) {
+        if (prep.scaleX <= 0.0f || prep.scaleY <= 0.0f) {
+            return netBox;
+        }
+        x1 = netBox.x1 / prep.scaleX;
+        y1 = netBox.y1 / prep.scaleY;
+        x2 = netBox.x2 / prep.scaleX;
+        y2 = netBox.y2 / prep.scaleY;
+    } else {
+        if (prep.scale <= 0.0f) {
+            return netBox;
+        }
+        x1 = (netBox.x1 - prep.padX) / prep.scale;
+        y1 = (netBox.y1 - prep.padY) / prep.scale;
+        x2 = (netBox.x2 - prep.padX) / prep.scale;
+        y2 = (netBox.y2 - prep.padY) / prep.scale;
+    }
 
     // Boundary clamping to camera sensor dimensions
     x1 = std::max(0.0f, std::min(x1, static_cast<float>(cameraWidth_ - 1)));
@@ -66,7 +68,7 @@ Detection SpatialCoordinateMapper::mapToPhysical(const BoundingBox& netBox,
 
     auto it = classMap_.find(classId);
     if (it != classMap_.end()) {
-        det.debrisType = DebrisTypeFromName(it->second.name);
+        det.debrisType = events::DebrisTypeFromName(it->second.name);
         det.action = it->second.action;
     } else {
         det.debrisType = events::DebrisType::Unknown;
@@ -114,7 +116,7 @@ int SpatialCoordinateMapper::selectNozzle(float physicalYmm) const {
     return nozzleId;
 }
 
-int SpatialCoordinateMapper::calculateActuationDelayMs(float physicalXmm) const {
+int SpatialCoordinateMapper::calculateActuationDelayMs(float physicalXmm, float elapsedProcessingMs) const {
     if (gantrySpeedMps_ <= 0.0f) {
         return 0;
     }
@@ -127,8 +129,11 @@ int SpatialCoordinateMapper::calculateActuationDelayMs(float physicalXmm) const 
     }
 
     const float speedMmPerSec = gantrySpeedMps_ * 1000.0f;
-    const float delaySec = remainingMm / speedMmPerSec;
-    return static_cast<int>(std::round(delaySec * 1000.0f));
+    const float delayMs = (remainingMm / speedMmPerSec) * 1000.0f - std::max(0.0f, elapsedProcessingMs);
+    if (delayMs <= 0.0f) {
+        return 0;
+    }
+    return static_cast<int>(std::round(delayMs));
 }
 
 } // namespace sse::vision

@@ -21,11 +21,14 @@ public:
     ~SerialHardwareDriver() override;
 
     void requestSelfTest() override;
-    void beginDryClean(int sectorId) override;
-    void beginWetClean(int sectorId) override;
+    void beginDryClean(const iface::CleanCommand& cmd) override;
+    void beginWetClean(const iface::CleanCommand& cmd) override;
     void stopActuators() override;
     void emergencyHalt() override;
     void shutdown() override;
+
+    static uint16_t computeCrc16CcittFalse(const uint8_t* data, std::size_t len);
+    static std::vector<uint8_t> buildFramedPacket(uint8_t opcode, const iface::CleanCommand& cmd);
 
 private:
     bool openAndConfigurePort();

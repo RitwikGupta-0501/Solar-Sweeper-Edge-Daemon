@@ -634,7 +634,9 @@ void MqttNetworkClient::publishHealth(float cpuTemp, int ramMb) {
     publishJson(resolveTelemetryTopic("health", "telemetry/health"), j.dump());
 }
 
-void MqttNetworkClient::publishCycleSummary(float duration, float pumpUptime, int sectors, int bird, int dust, int leaf, float avgInf) {
+void MqttNetworkClient::publishCycleSummary(float duration, float pumpUptime, int sectors,
+                                            int bird, int dust, int leaf,
+                                            int debrisCount, int dirtCount, float avgInf) {
     json j = {
         {"device_id", config_.mqtt().clientId},
         {"timestamp", formatIsoTimestampNow()},
@@ -645,7 +647,9 @@ void MqttNetworkClient::publishCycleSummary(float duration, float pumpUptime, in
         {"detections", {
             {"bird_dropping", bird},
             {"dust", dust},
-            {"leaf", leaf}
+            {"leaf", leaf},
+            {"debris", debrisCount},
+            {"dirt", dirtCount}
         }},
         {"average_inference_time_ms", avgInf}
     };

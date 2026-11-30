@@ -10,9 +10,9 @@
 
 #include "solaredge/Config/Config.h"
 #include "solaredge/Core/EventQueue.h"
+#include "solaredge/Interfaces/ICameraSource.h"
 #include "solaredge/Interfaces/IVisionEngine.h"
 #include "solaredge/Vision/SpatialCoordinateMapper.h"
-#include "solaredge/Vision/V4L2CameraPipeline.h"
 #include "solaredge/Vision/VisionTypes.h"
 
 namespace Ort {
@@ -25,9 +25,20 @@ namespace sse::vision {
 
 class OnnxVisionEngine : public iface::IVisionEngine {
 public:
+    struct CascadeStats {
+        bool stage1Enabled = false;
+        bool stage1Triggered = true;
+        float probClean = 0.0f;
+        float probContam = 0.0f;
+        float stage1Ms = 0.0f;
+        float stage2PreprocessMs = 0.0f;
+        float stage2InferMs = 0.0f;
+        float stage2PostprocessMs = 0.0f;
+    };
+
     OnnxVisionEngine(core::EventQueue& queue,
                      const config::Config& config,
-                     std::unique_ptr<V4L2CameraPipeline> customCamera = nullptr);
+                     std::unique_ptr<ICameraSource> customCamera = nullptr);
     ~OnnxVisionEngine() override;
 
     void initialize() override;
@@ -36,8 +47,27 @@ public:
 
     // Fails closed: returns false if ONNX Runtime session is uninitialized or inference fails.
     bool inferFrame(const CameraFrame& frame, std::vector<Detection>& outDetections, float& outInferenceMs);
+    bool inferFrameWithStats(const CameraFrame& frame,
+                             std::vector<Detection>& outDetections,
+                             float& outInferenceMs,
+                             CascadeStats& outStats);
 
-    // Image pre-processing & aspect-preserving letterbox. Returns false on unsupported/corrupt frame.
+    // Stage-1 MobileNetV3 classifier preprocessing: stretch to targetW x targetH, RGB [0,1] + ImageNet normalization (NCHW).
+    static bool preprocessClassifierFrame(const CameraFrame& frame,
+                                          int targetW, int targetH,
+                                          std::vector<float>& outTensor);
+
+    // Numerically stable 2-class softmax.
+    static void softmax2(float logit0, float logit1, float& prob0, float& prob1);
+
+    // Image pre-processing ("stretch" or "letterbox"). Returns false on unsupported/corrupt frame.
+    static bool preprocessFrame(const CameraFrame& frame,
+                                int targetWidth, int targetHeight,
+                                const std::string& resizeMode,
+                                std::vector<float>& outTensor,
+                                PreprocessingParams& outParams);
+
+    // Legacy 4-argument overload defaulting to "letterbox".
     static bool preprocessFrame(const CameraFrame& frame,
                                 int targetWidth, int targetHeight,
                                 std::vector<float>& outTensor,
@@ -74,7 +104,7 @@ private:
     core::EventQueue& queue_;
     config::Config config_;
     SpatialCoordinateMapper mapper_;
-    std::unique_ptr<V4L2CameraPipeline> camera_;
+    std::unique_ptr<ICameraSource> camera_;
 
     // ONNX Runtime state (protected by sessionMutex_)
     std::mutex sessionMutex_;
@@ -88,6 +118,16 @@ private:
     std::vector<int64_t> inputShape_;
     std::vector<int64_t> outputShape_;
     std::vector<float> reusableInputTensor_;
+
+    // Stage-1 Gatekeeper ONNX Runtime state (protected by sessionMutex_)
+    std::unique_ptr<Ort::Session> gatekeeperSession_;
+    std::vector<std::string> gatekeeperInputNamesAlloc_;
+    std::vector<std::string> gatekeeperOutputNamesAlloc_;
+    std::vector<const char*> gatekeeperInputNames_;
+    std::vector<const char*> gatekeeperOutputNames_;
+    std::vector<int64_t> gatekeeperInputShape_;
+    std::vector<float> reusableGatekeeperTensor_;
+    int consecutiveContamFrames_ = 0;
 
     // Threading & task synchronization
     std::thread worker_;

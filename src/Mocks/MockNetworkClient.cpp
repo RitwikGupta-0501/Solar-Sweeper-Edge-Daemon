@@ -84,11 +84,15 @@ void MockNetworkClient::publishHealth(float cpuTemp, int ramMb) {
     util::Logger::Debug("MockNetworkClient", "publishHealth");
 }
 
-void MockNetworkClient::publishCycleSummary(float duration, float pumpUptime, int sectors, int bird, int dust, int leaf, float avgInf) {
+void MockNetworkClient::publishCycleSummary(float duration, float pumpUptime, int sectors,
+                                            int bird, int dust, int leaf,
+                                            int debrisCount, int dirtCount, float avgInf) {
     (void)pumpUptime;
     (void)bird;
     (void)dust;
     (void)leaf;
+    (void)debrisCount;
+    (void)dirtCount;
     (void)avgInf;
     publishCallCount_.fetch_add(1, std::memory_order_relaxed);
     cycleSummaryCallCount_.fetch_add(1, std::memory_order_relaxed);

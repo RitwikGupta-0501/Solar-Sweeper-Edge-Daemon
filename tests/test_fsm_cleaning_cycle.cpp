@@ -90,8 +90,8 @@ TEST_CASE("Normal EvCleanComplete does not blast stopActuators, while clean time
         int stopCalls = 0;
         int haltCalls = 0;
         void requestSelfTest() override {}
-        void beginDryClean(int) override {}
-        void beginWetClean(int) override {}
+        void beginDryClean(const sse::iface::CleanCommand&) override {}
+        void beginWetClean(const sse::iface::CleanCommand&) override {}
         void stopActuators() override { stopCalls++; }
         void emergencyHalt() override { haltCalls++; }
         void shutdown() override {}
@@ -104,7 +104,7 @@ TEST_CASE("Normal EvCleanComplete does not blast stopActuators, while clean time
         void publishDetection(int, const std::string&, float, float, float, int, float, float, int) override {}
         void publishCleanResult(int, bool, const std::string&, float, const std::string&, long long, bool) override {}
         void publishHealth(float, int) override {}
-        void publishCycleSummary(float, float, int, int, int, int, float) override {}
+        void publishCycleSummary(float, float, int, int, int, int, int, int, float) override {}
         void publishAlert(const std::string& sev, const std::string& code, const std::string&) override {
             lastAlertSeverity = sev;
             lastAlertCode = code;

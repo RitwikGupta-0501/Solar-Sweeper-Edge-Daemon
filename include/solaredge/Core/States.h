@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,17 @@ public:
         int bootMaxRetries = 3;
         int bootTimeoutMs = 5000;
         int cleanTimeoutMs = 15000;
+        int inspectionTimeoutMs = 5000;
+        std::string operationMode = "sector_stepped";
+        float sweepDedupDistanceMm = 150.0f;
+        int sweepDedupCooldownMs = 1500;
+
+        bool hasLastSweepDetection = false;
+        float lastSweepDetectionXmm = 0.0f;
+        float lastSweepDetectionYmm = 0.0f;
+        std::chrono::steady_clock::time_point lastSweepDetectionTime{};
+
+        iface::CleanCommand pendingCleanCommand{};
 
         std::string lastFaultReason;
         std::string lastFaultCode = "ESTOP_TRIGGERED";
@@ -47,6 +59,7 @@ public:
         std::chrono::steady_clock::time_point lastHealthTime{};
         std::chrono::steady_clock::time_point cycleStartTime{};
         std::chrono::steady_clock::time_point sectorStartTime{};
+        std::chrono::steady_clock::time_point inspectionStartTime{};
         std::chrono::steady_clock::time_point cleanStartTime{};
         std::chrono::steady_clock::time_point wetCleanStartTime{};
         bool cleanCompletedNormally = false;
@@ -55,6 +68,8 @@ public:
         int birdDroppingCount = 0;
         int dustCount = 0;
         int leafCount = 0;
+        int debrisCount = 0;
+        int dirtCount = 0;
         std::vector<float> inferenceTimesMs{};
 
         // Per-sector clean_result tracking
@@ -68,7 +83,11 @@ public:
 
     static void SetContext(iface::IHardwareDriver* hardware, iface::INetworkClient* network,
                            iface::IVisionEngine* vision, EventQueue* queue, int totalSectors,
-                           int bootMaxRetries, int bootTimeoutMs = 5000, int cleanTimeoutMs = 15000);
+                           int bootMaxRetries, int bootTimeoutMs = 5000, int cleanTimeoutMs = 15000,
+                           int inspectionTimeoutMs = 5000,
+                           std::string operationMode = "sector_stepped",
+                           float sweepDedupDistanceMm = 150.0f,
+                           int sweepDedupCooldownMs = 1500);
 
     static void ResetContextForTesting();
 
@@ -107,6 +126,7 @@ class Boot_Init;
 class Idle;
 class Offline_Idle;
 class Inspection;
+class Sweeping;
 class DryClean;
 class WetClean;
 class Error;
@@ -133,9 +153,16 @@ public:
         ctx.birdDroppingCount = 0;
         ctx.dustCount = 0;
         ctx.leafCount = 0;
+        ctx.debrisCount = 0;
+        ctx.dirtCount = 0;
         ctx.inferenceTimesMs.clear();
         ctx.currentSectorIndex = startSector;
-        transit<Inspection>();
+        ctx.hasLastSweepDetection = false;
+        if (ctx.operationMode == "continuous_sweep") {
+            transit<Sweeping>();
+        } else {
+            transit<Inspection>();
+        }
     }
 
     void react(events::EvEmergencyStop const& event) override {
@@ -376,6 +403,9 @@ public:
     void entry() override {
         util::Logger::Info("FSM", "Inspection: sector " + std::to_string(ctx.currentSectorIndex));
         ctx.sectorStartTime = std::chrono::steady_clock::now();
+        ctx.inspectionStartTime = ctx.sectorStartTime;
+        ctx.pendingCleanCommand = iface::CleanCommand{};
+        ctx.pendingCleanCommand.sectorId = ctx.currentSectorIndex;
         ctx.lastSectorDebrisDetected = false;
         ctx.lastSectorDebrisType = "none";
         ctx.lastSectorConfidence = 0.0f;
@@ -394,7 +424,8 @@ public:
         }
         const int sector = event.sectorId >= 0 ? event.sectorId : ctx.currentSectorIndex;
         const bool isWet = (event.action == "wet_clean" ||
-                            event.debrisType == events::DebrisType::BirdDropping);
+                            event.debrisType == events::DebrisType::BirdDropping ||
+                            event.debrisType == events::DebrisType::Dirt);
 
         if (event.debrisType == events::DebrisType::BirdDropping) {
             ctx.birdDroppingCount++;
@@ -402,6 +433,10 @@ public:
             ctx.dustCount++;
         } else if (event.debrisType == events::DebrisType::Leaf) {
             ctx.leafCount++;
+        } else if (event.debrisType == events::DebrisType::Debris) {
+            ctx.debrisCount++;
+        } else if (event.debrisType == events::DebrisType::Dirt) {
+            ctx.dirtCount++;
         }
         if (event.inferenceTimeMs > 0.0f) {
             ctx.inferenceTimesMs.push_back(event.inferenceTimeMs);
@@ -411,6 +446,12 @@ public:
         ctx.lastSectorDebrisType = events::DebrisTypeToString(event.debrisType);
         ctx.lastSectorConfidence = event.confidence;
         ctx.lastSectorAction = isWet ? "wet_clean" : "dry_clean";
+
+        ctx.pendingCleanCommand.sectorId = sector;
+        ctx.pendingCleanCommand.targetNozzleId = event.targetNozzleId;
+        ctx.pendingCleanCommand.physicalXmm = event.physicalXmm;
+        ctx.pendingCleanCommand.physicalYmm = event.physicalYmm;
+        ctx.pendingCleanCommand.actuationDelayMs = event.actuationDelayMs;
 
         if (ctx.network) {
             ctx.network->publishDetection(sector, ctx.lastSectorDebrisType,
@@ -460,7 +501,162 @@ public:
     }
 
     void react(events::EvTick const&) override {
+        if (ctx.inspectionTimeoutMs > 0 && ctx.inspectionStartTime != std::chrono::steady_clock::time_point{}) {
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now() - ctx.inspectionStartTime)
+                                       .count();
+            if (elapsedMs >= ctx.inspectionTimeoutMs) {
+                util::Logger::Error("FSM", "Inspection timeout (" + std::to_string(ctx.inspectionTimeoutMs) +
+                                               "ms) in sector " + std::to_string(ctx.currentSectorIndex));
+                ctx.lastFaultCode = "INSPECTION_TIMEOUT";
+                ctx.lastFaultReason = "vision inspection timeout";
+                transit<Error>();
+                return;
+            }
+        }
         HandlePeriodicTelemetry("Inspection", ctx.currentSectorIndex);
+    }
+};
+
+class Sweeping : public EdgeStateMachine {
+public:
+    using EdgeStateMachine::react;
+
+    void entry() override {
+        util::Logger::Info("FSM", "Sweeping: continuous sweep started at sector " +
+                                      std::to_string(ctx.currentSectorIndex));
+        ctx.hasLastSweepDetection = false;
+        PublishStateStatus("Sweeping", ctx.currentSectorIndex);
+        if (ctx.vision) {
+            ctx.vision->requestInference(ctx.currentSectorIndex);
+        }
+    }
+
+    void exit() override {
+        if (ctx.hardware) {
+            ctx.hardware->stopActuators();
+        }
+    }
+
+    void react(events::EvDebrisDetected const& event) override {
+        if (IsEstopActive()) {
+            util::Logger::Warn("FSM", "discarded EvDebrisDetected -- estop active");
+            return;
+        }
+        const int sector = event.sectorId >= 0 ? event.sectorId : ctx.currentSectorIndex;
+        const bool isWet = (event.action == "wet_clean" ||
+                            event.debrisType == events::DebrisType::BirdDropping ||
+                            event.debrisType == events::DebrisType::Dirt);
+
+        const auto now = std::chrono::steady_clock::now();
+        bool isDuplicate = false;
+        if (ctx.hasLastSweepDetection) {
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       now - ctx.lastSweepDetectionTime)
+                                       .count();
+            const float dx = event.physicalXmm - ctx.lastSweepDetectionXmm;
+            const float dy = event.physicalYmm - ctx.lastSweepDetectionYmm;
+            const float distMm = std::hypot(dx, dy);
+            if (elapsedMs < ctx.sweepDedupCooldownMs && distMm < ctx.sweepDedupDistanceMm) {
+                isDuplicate = true;
+            }
+        }
+
+        if (!isDuplicate) {
+            if (event.debrisType == events::DebrisType::BirdDropping) {
+                ctx.birdDroppingCount++;
+            } else if (event.debrisType == events::DebrisType::Dust) {
+                ctx.dustCount++;
+            } else if (event.debrisType == events::DebrisType::Leaf) {
+                ctx.leafCount++;
+            } else if (event.debrisType == events::DebrisType::Debris) {
+                ctx.debrisCount++;
+            } else if (event.debrisType == events::DebrisType::Dirt) {
+                ctx.dirtCount++;
+            }
+            if (event.inferenceTimeMs > 0.0f) {
+                ctx.inferenceTimesMs.push_back(event.inferenceTimeMs);
+            }
+
+            ctx.hasLastSweepDetection = true;
+            ctx.lastSweepDetectionXmm = event.physicalXmm;
+            ctx.lastSweepDetectionYmm = event.physicalYmm;
+            ctx.lastSweepDetectionTime = now;
+
+            if (ctx.network) {
+                ctx.network->publishDetection(sector, events::DebrisTypeToString(event.debrisType),
+                                              event.confidence, event.cameraCaptureMs, event.inferenceTimeMs,
+                                              event.targetNozzleId, event.physicalXmm, event.physicalYmm,
+                                              event.actuationDelayMs);
+            }
+
+            if (ctx.hardware) {
+                iface::CleanCommand cmd;
+                cmd.sectorId = sector;
+                cmd.targetNozzleId = event.targetNozzleId;
+                cmd.physicalXmm = event.physicalXmm;
+                cmd.physicalYmm = event.physicalYmm;
+                cmd.actuationDelayMs = event.actuationDelayMs;
+                if (isWet) {
+                    ctx.hardware->beginWetClean(cmd);
+                } else {
+                    ctx.hardware->beginDryClean(cmd);
+                }
+            }
+        }
+
+        if (ctx.vision) {
+            ctx.vision->requestInference(ctx.currentSectorIndex);
+        }
+    }
+
+    void react(events::EvSectorClear const&) override {
+        if (IsEstopActive()) {
+            util::Logger::Warn("FSM", "discarded EvSectorClear -- estop active");
+            return;
+        }
+        if (ctx.vision) {
+            ctx.vision->requestInference(ctx.currentSectorIndex);
+        }
+    }
+
+    void react(events::EvCleanComplete const&) override {
+        if (IsEstopActive()) {
+            return;
+        }
+        util::Logger::Debug("FSM", "Sweeping: actuator clean pass completed");
+    }
+
+    void react(events::EvVisionFault const& event) override {
+        util::Logger::Error("FSM", "Vision fault during Sweeping: " + event.reason);
+        ctx.lastFaultCode = "VISION_FAULT";
+        ctx.lastFaultReason = event.reason;
+        transit<Error>();
+    }
+
+    void react(events::EvNetworkLost const&) override {
+        ctx.networkAvailable = false;
+    }
+
+    void react(events::EvNetworkRestored const&) override {
+        ctx.networkAvailable = true;
+    }
+
+    void react(events::EvBootNetworkReady const&) override {
+        ctx.networkAvailable = true;
+    }
+
+    void react(events::EvEmergencyStop const& event) override {
+        ctx.lastFaultCode = "ESTOP_TRIGGERED";
+        ctx.lastFaultReason = event.reason;
+        if (ctx.hardware) {
+            ctx.hardware->emergencyHalt();
+        }
+        transit<Error>();
+    }
+
+    void react(events::EvTick const&) override {
+        HandlePeriodicTelemetry("Sweeping", ctx.currentSectorIndex);
     }
 };
 
@@ -472,7 +668,7 @@ public:
         ctx.cleanStartTime = std::chrono::steady_clock::now();
         PublishStateStatus("DryClean", ctx.currentSectorIndex);
         if (ctx.hardware) {
-            ctx.hardware->beginDryClean(ctx.currentSectorIndex);
+            ctx.hardware->beginDryClean(ctx.pendingCleanCommand);
         }
     }
 
@@ -493,7 +689,7 @@ public:
         ctx.wetCleanStartTime = ctx.cleanStartTime;
         PublishStateStatus("WetClean", ctx.currentSectorIndex);
         if (ctx.hardware) {
-            ctx.hardware->beginWetClean(ctx.currentSectorIndex);
+            ctx.hardware->beginWetClean(ctx.pendingCleanCommand);
         }
     }
 

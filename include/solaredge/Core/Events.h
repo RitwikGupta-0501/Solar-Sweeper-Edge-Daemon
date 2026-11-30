@@ -6,17 +6,29 @@
 
 namespace sse::events {
 
-enum class DebrisType { None, Dust, Leaf, BirdDropping, Unknown };
+enum class DebrisType { None, Dust, Leaf, BirdDropping, Debris, Dirt, Unknown };
 
 inline std::string DebrisTypeToString(DebrisType type) {
     switch (type) {
         case DebrisType::Dust: return "dust";
         case DebrisType::Leaf: return "leaf";
         case DebrisType::BirdDropping: return "bird_dropping";
+        case DebrisType::Debris: return "debris";
+        case DebrisType::Dirt: return "dirt";
         case DebrisType::None: return "none";
         case DebrisType::Unknown:
         default: return "unknown";
     }
+}
+
+inline DebrisType DebrisTypeFromName(const std::string& name) {
+    if (name == "dust") return DebrisType::Dust;
+    if (name == "leaf") return DebrisType::Leaf;
+    if (name == "bird_dropping") return DebrisType::BirdDropping;
+    if (name == "debris") return DebrisType::Debris;
+    if (name == "dirt") return DebrisType::Dirt;
+    if (name == "none") return DebrisType::None;
+    return DebrisType::Unknown;
 }
 
 // Sector-sequence bookkeeping (currentSectorIndex vs totalSectors) is kept

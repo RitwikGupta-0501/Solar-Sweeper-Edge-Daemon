@@ -25,7 +25,9 @@ public:
                                     float confidence, const std::string& actionTaken,
                                     long long durationMs, bool success) = 0;
     virtual void publishHealth(float cpuTemp, int ramMb) = 0;
-    virtual void publishCycleSummary(float duration, float pumpUptime, int sectors, int bird, int dust, int leaf, float avgInf) = 0;
+    virtual void publishCycleSummary(float duration, float pumpUptime, int sectors,
+                                     int bird, int dust, int leaf,
+                                     int debrisCount, int dirtCount, float avgInf) = 0;
     virtual void publishAlert(const std::string& severity, const std::string& code, const std::string& reason) = 0;
 
     virtual bool isConnected() const = 0;

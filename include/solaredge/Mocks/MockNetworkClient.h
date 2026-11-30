@@ -28,7 +28,9 @@ public:
                             float confidence, const std::string& actionTaken,
                             long long durationMs, bool success) override;
     void publishHealth(float cpuTemp, int ramMb) override;
-    void publishCycleSummary(float duration, float pumpUptime, int sectors, int bird, int dust, int leaf, float avgInf) override;
+    void publishCycleSummary(float duration, float pumpUptime, int sectors,
+                             int bird, int dust, int leaf,
+                             int debrisCount, int dirtCount, float avgInf) override;
     void publishAlert(const std::string& severity, const std::string& code, const std::string& reason) override;
     bool isConnected() const override;
     void shutdown() override;

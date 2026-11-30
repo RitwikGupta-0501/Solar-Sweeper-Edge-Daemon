@@ -94,13 +94,13 @@ def run_serial_mode_test(mode: str):
             r, _, _ = select.select([master_fd], [], [], 0.5)
             if r:
                 buf += os.read(master_fd, 1024)
-                if mode == "ascii_line" and b"D0\n" in buf:
+                if mode == "ascii_line" and b"D0," in buf and b"\n" in buf:
                     break
                 if mode == "single_byte" and b"\x01" in buf:
                     break
 
         if mode == "ascii_line":
-            assert b"D0\n" in buf, f"Expected D0\\n, got {buf!r}"
+            assert b"D0," in buf, f"Expected D0,<nozzle>,<delay>\\n, got {buf!r}"
             os.write(master_fd, b"C0\n")
         else:
             assert b"\x01" in buf, f"Expected 0x01, got {buf!r}"
@@ -113,13 +113,13 @@ def run_serial_mode_test(mode: str):
             r, _, _ = select.select([master_fd], [], [], 0.5)
             if r:
                 buf += os.read(master_fd, 1024)
-                if mode == "ascii_line" and (b"W1\n" in buf or b"D1\n" in buf):
+                if mode == "ascii_line" and (b"W1," in buf or b"D1," in buf):
                     break
                 if mode == "single_byte" and (b"\x02" in buf or b"\x01" in buf):
                     break
 
         if mode == "ascii_line":
-            assert b"W1\n" in buf or b"D1\n" in buf, f"Expected W1/D1, got {buf!r}"
+            assert b"W1," in buf or b"D1," in buf, f"Expected W1/D1 parameterized line, got {buf!r}"
             os.write(master_fd, b"C1\n")
         else:
             assert b"\x02" in buf or b"\x01" in buf, f"Expected 0x02/0x01, got {buf!r}"

@@ -19,8 +19,14 @@ All commands are dispatched by the Edge Daemon HAL over the serial connection.
 |---|:---:|---|---|:---:|
 | `DRY_CLEAN` | `0x01` | Begin dry roller-brush sweep for current sector | Start roller brush motor & linear gantry sweep | `0xA1` |
 | `WET_CLEAN` | `0x02` | Begin wet clean (water solenoids + brush) | Open solenoid valve, start water pump & brush | `0xA2` |
+| `STOP_ACTUATORS` | `0x03` | Soft-park / stop brush & pump without latching E-Stop | De-energize brush/pump motors cleanly | `0xAF` |
 | `EMERGENCY_HALT` | `0xFF` | Hardware kill signal (E-Stop / Abort) | Cut power to all motors and close solenoids immediately | `0xAF` |
 | `PING` | `0x00` | Self-test / Heartbeat check | Verify actuator and sensor readiness | `0xA0` |
+
+### Protocol Modes (`serial.protocol_mode`)
+- `single_byte`: TX single opcode byte (`0x00`, `0x01`, `0x02`, `0x03`, `0xFF`); RX single interrupt byte.
+- `ascii_line`: TX `P\n`, `D<sector>,<nozzle>,<delay_ms>\n`, `W<sector>,<nozzle>,<delay_ms>\n`, `S\n`, `H\n`; RX `R\n` / `A0\n`, `C<sector>\n`, `E<reason>\n`.
+- `framed_packet`: TX 9-byte frame `[0xAA, 0x55, opcode, sector_u8, nozzle_i8, delay_ms_u16_le, crc16_ccitt_false_le]` where CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`) is computed over bytes `[2..6]` (`opcode..delay_hi`). Inbound MCU RX uses single-byte `serial.interrupts`.
 
 ---
 

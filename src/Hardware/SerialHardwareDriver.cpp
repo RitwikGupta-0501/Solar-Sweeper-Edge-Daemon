@@ -1,5 +1,6 @@
 #include "solaredge/Hardware/SerialHardwareDriver.h"
 
+#include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <sstream>
@@ -103,33 +104,80 @@ void SerialHardwareDriver::requestSelfTest() {
 
         if (config_.protocolMode == "ascii_line") {
             writeBytesOnIoThread({'P', '\n'});
+        } else if (config_.protocolMode == "framed_packet") {
+            writeBytesOnIoThread(buildFramedPacket(config_.commands.ping, iface::CleanCommand{}));
         } else {
             writeBytesOnIoThread({config_.commands.ping});
         }
     });
 }
 
-void SerialHardwareDriver::beginDryClean(int sectorId) {
+uint16_t SerialHardwareDriver::computeCrc16CcittFalse(const uint8_t* data, std::size_t len) {
+    uint16_t crc = 0xFFFF;
+    for (std::size_t i = 0; i < len; ++i) {
+        crc ^= static_cast<uint16_t>(data[i]) << 8;
+        for (int b = 0; b < 8; ++b) {
+            if (crc & 0x8000) {
+                crc = static_cast<uint16_t>((crc << 1) ^ 0x1021);
+            } else {
+                crc = static_cast<uint16_t>(crc << 1);
+            }
+        }
+    }
+    return crc;
+}
+
+std::vector<uint8_t> SerialHardwareDriver::buildFramedPacket(uint8_t opcode, const iface::CleanCommand& cmd) {
+    const uint8_t sectorU8 = static_cast<uint8_t>(std::clamp(cmd.sectorId, 0, 255));
+    const uint8_t nozzleI8 = static_cast<uint8_t>(static_cast<int8_t>(std::clamp(cmd.targetNozzleId, -128, 127)));
+    const uint16_t delayU16 = static_cast<uint16_t>(std::clamp(cmd.actuationDelayMs, 0, 65535));
+
+    std::vector<uint8_t> pkt(9);
+    pkt[0] = 0xAA;
+    pkt[1] = 0x55;
+    pkt[2] = opcode;
+    pkt[3] = sectorU8;
+    pkt[4] = nozzleI8;
+    pkt[5] = static_cast<uint8_t>(delayU16 & 0xFF);
+    pkt[6] = static_cast<uint8_t>((delayU16 >> 8) & 0xFF);
+
+    const uint16_t crc = computeCrc16CcittFalse(&pkt[2], 5);
+    pkt[7] = static_cast<uint8_t>(crc & 0xFF);
+    pkt[8] = static_cast<uint8_t>((crc >> 8) & 0xFF);
+    return pkt;
+}
+
+void SerialHardwareDriver::beginDryClean(const iface::CleanCommand& cmd) {
     if (core::IsEstopActive()) {
         util::Logger::Warn("SerialHW", "Blocked beginDryClean -- E-Stop active");
         return;
     }
-    activeSectorId_.store(sectorId, std::memory_order_relaxed);
+    activeSectorId_.store(cmd.sectorId, std::memory_order_relaxed);
     if (config_.protocolMode == "ascii_line") {
-        postWriteString("D" + std::to_string(sectorId) + "\n", /*guardEstop=*/true);
+        postWriteString("D" + std::to_string(cmd.sectorId) + "," +
+                        std::to_string(cmd.targetNozzleId) + "," +
+                        std::to_string(std::max(0, cmd.actuationDelayMs)) + "\n",
+                        /*guardEstop=*/true);
+    } else if (config_.protocolMode == "framed_packet") {
+        postWriteBytes(buildFramedPacket(config_.commands.dryClean, cmd), /*guardEstop=*/true);
     } else {
         postWriteBytes({config_.commands.dryClean}, /*guardEstop=*/true);
     }
 }
 
-void SerialHardwareDriver::beginWetClean(int sectorId) {
+void SerialHardwareDriver::beginWetClean(const iface::CleanCommand& cmd) {
     if (core::IsEstopActive()) {
         util::Logger::Warn("SerialHW", "Blocked beginWetClean -- E-Stop active");
         return;
     }
-    activeSectorId_.store(sectorId, std::memory_order_relaxed);
+    activeSectorId_.store(cmd.sectorId, std::memory_order_relaxed);
     if (config_.protocolMode == "ascii_line") {
-        postWriteString("W" + std::to_string(sectorId) + "\n", /*guardEstop=*/true);
+        postWriteString("W" + std::to_string(cmd.sectorId) + "," +
+                        std::to_string(cmd.targetNozzleId) + "," +
+                        std::to_string(std::max(0, cmd.actuationDelayMs)) + "\n",
+                        /*guardEstop=*/true);
+    } else if (config_.protocolMode == "framed_packet") {
+        postWriteBytes(buildFramedPacket(config_.commands.wetClean, cmd), /*guardEstop=*/true);
     } else {
         postWriteBytes({config_.commands.wetClean}, /*guardEstop=*/true);
     }
@@ -137,9 +185,11 @@ void SerialHardwareDriver::beginWetClean(int sectorId) {
 
 void SerialHardwareDriver::stopActuators() {
     if (config_.protocolMode == "ascii_line") {
-        postWriteString("H\n");
+        postWriteString("S\n");
+    } else if (config_.protocolMode == "framed_packet") {
+        postWriteBytes(buildFramedPacket(config_.commands.stopActuators, iface::CleanCommand{}));
     } else {
-        postWriteBytes({config_.commands.emergencyHalt});
+        postWriteBytes({config_.commands.stopActuators});
     }
 }
 
@@ -147,6 +197,8 @@ void SerialHardwareDriver::emergencyHalt() {
     core::g_estop_flag.store(true, std::memory_order_release);
     if (config_.protocolMode == "ascii_line") {
         postWriteString("H\n");
+    } else if (config_.protocolMode == "framed_packet") {
+        postWriteBytes(buildFramedPacket(config_.commands.emergencyHalt, iface::CleanCommand{}));
     } else {
         postWriteBytes({config_.commands.emergencyHalt});
     }

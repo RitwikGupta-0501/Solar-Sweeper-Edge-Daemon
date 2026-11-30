@@ -6,3 +6,5 @@ compile_commands.json
 .cache/
 cache/
 *.spool
+models/*.onnx
+

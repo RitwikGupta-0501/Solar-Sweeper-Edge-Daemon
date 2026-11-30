@@ -47,6 +47,9 @@ struct PreprocessingParams {
     float scale = 1.0f;
     float padX = 0.0f;
     float padY = 0.0f;
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
+    bool isStretch = false;
 };
 
 } // namespace sse::vision

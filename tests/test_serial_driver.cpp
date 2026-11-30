@@ -101,7 +101,7 @@ TEST_CASE("SerialHardwareDriver single_byte mode honors config opcodes, interrup
     }
 
     SECTION("Outbound custom opcodes and clean_complete interrupt") {
-        driver.beginDryClean(2);
+        driver.beginDryClean({2, 1, 10.0f, 20.0f, 150});
         uint8_t b = 0;
         REQUIRE(::read(pty.masterFd, &b, 1) == 1);
         CHECK(b == 0x11);
@@ -114,7 +114,7 @@ TEST_CASE("SerialHardwareDriver single_byte mode honors config opcodes, interrup
         REQUIRE(std::holds_alternative<sse::events::EvCleanComplete>(event));
         CHECK(std::get<sse::events::EvCleanComplete>(event).sectorId == 2);
 
-        driver.beginWetClean(3);
+        driver.beginWetClean({3, 2, 10.0f, 20.0f, 100});
         REQUIRE(::read(pty.masterFd, &b, 1) == 1);
         CHECK(b == 0x22);
 
@@ -135,7 +135,7 @@ TEST_CASE("SerialHardwareDriver single_byte mode honors config opcodes, interrup
         CHECK(std::get<sse::events::EvEmergencyStop>(event).reason == "custom_limit_switch");
 
         // Subsequent beginDryClean must be blocked when E-Stop is active
-        driver.beginDryClean(1);
+        driver.beginDryClean({1, 0, 0.0f, 0.0f, 0});
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
         int flags = fcntl(pty.masterFd, F_GETFL, 0);
         fcntl(pty.masterFd, F_SETFL, flags | O_NONBLOCK);
@@ -224,17 +224,24 @@ TEST_CASE("SerialHardwareDriver ascii_line mode communicates over virtual serial
     sse::hw::SerialHardwareDriver driver(queue, cfg);
 
     SECTION("Outbound command serialization") {
-        driver.beginDryClean(1);
-        char buf[16] = {0};
+        driver.beginDryClean({1, 2, 10.0f, 20.0f, 350});
+        char buf[32] = {0};
         ssize_t n = ::read(pty.masterFd, buf, sizeof(buf) - 1);
         REQUIRE(n > 0);
-        CHECK(std::string(buf, static_cast<std::size_t>(n)) == "D1\n");
+        CHECK(std::string(buf, static_cast<std::size_t>(n)) == "D1,2,350\n");
 
-        driver.beginWetClean(2);
+        driver.beginWetClean({2, 3, 15.0f, 25.0f, 120});
         std::memset(buf, 0, sizeof(buf));
         n = ::read(pty.masterFd, buf, sizeof(buf) - 1);
         REQUIRE(n > 0);
-        CHECK(std::string(buf, static_cast<std::size_t>(n)) == "W2\n");
+        CHECK(std::string(buf, static_cast<std::size_t>(n)) == "W2,3,120\n");
+
+        driver.stopActuators();
+        std::memset(buf, 0, sizeof(buf));
+        n = ::read(pty.masterFd, buf, sizeof(buf) - 1);
+        REQUIRE(n > 0);
+        CHECK(std::string(buf, static_cast<std::size_t>(n)) == "S\n");
+        CHECK_FALSE(sse::core::IsEstopActive());
 
         driver.emergencyHalt();
         std::memset(buf, 0, sizeof(buf));
@@ -244,7 +251,7 @@ TEST_CASE("SerialHardwareDriver ascii_line mode communicates over virtual serial
     }
 
     SECTION("Inbound clean complete signal") {
-        driver.beginDryClean(3);
+        driver.beginDryClean({3, 0, 0.0f, 0.0f, 0});
         const char* signal = "C 3\n";
         REQUIRE(::write(pty.masterFd, signal, std::strlen(signal)) > 0);
 
