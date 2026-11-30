@@ -124,4 +124,26 @@ TEST_CASE("SpatialCoordinateMapper full mapToPhysical pipeline", "[vision][spati
     // physicalYmm = (900 / 1920) * 1600 = 750 mm (which is zone 1: [400, 800))
     CHECK_THAT(det.physicalYmm, WithinAbs(750.0f, 1.0f));
     CHECK(det.targetNozzleId == 1);
+    CHECK(det.action == "wet_clean");
+
+    // Cam center Y = (200 - 140 + 300 - 140) / 2 * 3 = 110 * 3 = 330 px
+    // physicalXmm = (330 / 1080) * 200 = 61.11 mm -> delay = (200 - 61.11) / 150 * 1000 = 926 ms
+    CHECK_THAT(det.physicalXmm, WithinAbs(61.11f, 0.5f));
+    CHECK(mapper.calculateActuationDelayMs(det.physicalXmm) == 926);
+}
+
+TEST_CASE("SpatialCoordinateMapper honors custom vision class_map", "[vision][spatial]") {
+    std::unordered_map<int, sse::config::VisionClassDef> customMap;
+    customMap[5] = {"mud", "wet_clean"};
+    customMap[7] = {"shadow", "none"};
+
+    SpatialCoordinateMapper mapper(1920, 1080, 1.60f, 0.20f, 4, 0.15f, customMap);
+    PreprocessingParams prep{640, 640, 1.0f / 3.0f, 0.0f, 140.0f};
+
+    Detection mud = mapper.mapToPhysical({100.0f, 150.0f, 200.0f, 250.0f}, 5, 0.90f, prep);
+    CHECK(mud.classId == 5);
+    CHECK(mud.action == "wet_clean");
+
+    Detection shadow = mapper.mapToPhysical({100.0f, 150.0f, 200.0f, 250.0f}, 7, 0.90f, prep);
+    CHECK(shadow.action == "none");
 }

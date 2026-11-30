@@ -26,7 +26,10 @@ using EventVariant = std::variant<
     events::EvBootNetworkReady,
     events::EvBootVisionReady,
     events::EvBootHardwareFailed,
-    events::EvBootVisionFailed>;
+    events::EvBootVisionFailed,
+    events::EvVisionFault,
+    events::EvHardwareWarning,
+    events::EvTick>;
 
 // Thread-safe MPSC-in-practice queue: the network/hardware/vision mock
 // threads and the console-command thread are producers, the Application

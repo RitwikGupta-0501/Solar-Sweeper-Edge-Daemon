@@ -1,0 +1,2 @@
+cea3e9dd26983d82c15279bec5a4331a112f9a227fb2e88c196be0d43c752c6e  models/mobilenet_binary_int8.onnx
+6b4af5304b7e9c2709468a6f331e0ca85d185652cfe270ff242636ccf423adf0  models/best_nano_int8.onnx

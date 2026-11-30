@@ -48,7 +48,7 @@ Topics are dynamically prefixed using `mqtt.topic_prefix` (default: `solarsweepe
 
 ## 3. Tolerant Reading & RFC 6901 JSON Pointers
 
-External backend APIs frequently iterate on field naming conventions. To prevent breaking changes, [JsonHelper.h](file:///mnt/data/Backups/Documents/Capstone/codebase/include/solaredge/Util/JsonHelper.h) implements fallback pointer resolution:
+External backend APIs frequently iterate on field naming conventions. To prevent breaking changes, [JsonHelper.h](../include/solaredge/Util/JsonHelper.h) implements fallback pointer resolution:
 
 ```cpp
 // Attempts each path in order; returns default (0) if none match
@@ -81,7 +81,7 @@ On embedded Linux (Raspberry Pi OS), standard file operations (`std::ofstream <<
 If the robot experiences an unexpected power loss (battery disconnect or voltage brownout) within that 30-second window, **uncommitted telemetry records in RAM are permanently lost**.
 
 ### The Solution: POSIX `fdatasync()`
-[TelemetryCache.cpp](file:///mnt/data/Backups/Documents/Capstone/codebase/src/Network/TelemetryCache.cpp) invokes `::fdatasync(fd)` on every single write:
+[TelemetryCache.cpp](../src/Network/TelemetryCache.cpp) invokes `::fdatasync(fd)` on every single write:
 ```cpp
 ssize_t written = ::write(fd, line.data(), line.size());
 // Force physical flash commit immediately

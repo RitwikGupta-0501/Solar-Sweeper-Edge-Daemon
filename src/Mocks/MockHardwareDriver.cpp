@@ -33,22 +33,29 @@ void MockHardwareDriver::requestSelfTest() {
     cv_.notify_one();
 }
 
-void MockHardwareDriver::beginDryClean(int sectorId) {
+void MockHardwareDriver::beginDryClean(const iface::CleanCommand& cmd) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         pendingAction_ = PendingAction::DryClean;
-        pendingSectorId_ = sectorId;
+        pendingSectorId_ = cmd.sectorId;
+        lastCleanCommand_ = cmd;
     }
     cv_.notify_one();
 }
 
-void MockHardwareDriver::beginWetClean(int sectorId) {
+void MockHardwareDriver::beginWetClean(const iface::CleanCommand& cmd) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         pendingAction_ = PendingAction::WetClean;
-        pendingSectorId_ = sectorId;
+        pendingSectorId_ = cmd.sectorId;
+        lastCleanCommand_ = cmd;
     }
     cv_.notify_one();
+}
+
+iface::CleanCommand MockHardwareDriver::lastCleanCommand() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return lastCleanCommand_;
 }
 
 void MockHardwareDriver::stopActuators() {

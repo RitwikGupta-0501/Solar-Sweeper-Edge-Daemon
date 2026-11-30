@@ -21,9 +21,16 @@ public:
 
     void initialize() override;
     void publishStatus(const std::string& state, int sector) override;
-    void publishDetection(int sector, const std::string& type, float conf, float cameraMs, float infMs) override;
+    void publishDetection(int sector, const std::string& type, float conf, float cameraMs, float infMs,
+                          int targetNozzleId = -1, float physicalXmm = 0.0f,
+                          float physicalYmm = 0.0f, int actuationDelayMs = 0) override;
+    void publishCleanResult(int sectorId, bool debrisDetected, const std::string& debrisType,
+                            float confidence, const std::string& actionTaken,
+                            long long durationMs, bool success) override;
     void publishHealth(float cpuTemp, int ramMb) override;
-    void publishCycleSummary(float duration, float pumpUptime, int sectors, int bird, int dust, int leaf, float avgInf) override;
+    void publishCycleSummary(float duration, float pumpUptime, int sectors,
+                             int bird, int dust, int leaf,
+                             int debrisCount, int dirtCount, float avgInf) override;
     void publishAlert(const std::string& severity, const std::string& code, const std::string& reason) override;
     bool isConnected() const override;
     void shutdown() override;
@@ -36,6 +43,7 @@ public:
     int callCount() const;
     int statusCallCount() const;
     int detectionCallCount() const;
+    int cleanResultCallCount() const;
     int alertCallCount() const;
     int cycleSummaryCallCount() const;
 
@@ -45,6 +53,8 @@ public:
     std::string lastAlertCode() const;
     std::string lastAlertReason() const;
     std::string lastDetectionType() const;
+    int lastDetectionNozzleId() const;
+    int lastDetectionDelayMs() const;
     float lastCycleDuration() const;
     int lastCycleSectors() const;
 
@@ -60,6 +70,7 @@ private:
     std::atomic<int> publishCallCount_{0};
     std::atomic<int> statusCallCount_{0};
     std::atomic<int> detectionCallCount_{0};
+    std::atomic<int> cleanResultCallCount_{0};
     std::atomic<int> alertCallCount_{0};
     std::atomic<int> cycleSummaryCallCount_{0};
 
@@ -70,6 +81,8 @@ private:
     std::string lastAlertCode_;
     std::string lastAlertReason_;
     std::string lastDetectionType_;
+    int lastDetectionNozzleId_ = -1;
+    int lastDetectionDelayMs_ = 0;
     float lastCycleDuration_ = 0.0f;
     int lastCycleSectors_ = 0;
 

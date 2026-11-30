@@ -1,0 +1,59 @@
+{
+  "system": {
+    "log_level": "debug",
+    "total_sectors": 8,
+    "queue_capacity_hint": 512,
+    "boot_timeout_ms": 4000,
+    "boot_max_retries": 2,
+    "operation_mode": "continuous_sweep",
+    "inspection_timeout_ms": 3500,
+    "sweep_dedup_distance_mm": 120.5,
+    "sweep_dedup_cooldown_ms": 2000
+  },
+  "mock": {
+    "enabled": false,
+    "vision_cycle_ms": 200,
+    "cleaning_duration_ms": 300
+  },
+  "serial": {
+    "device_path": "/dev/ttyUSB0",
+    "baud_rate": 115200,
+    "timeout_ms": 500,
+    "protocol_mode": "framed_packet",
+    "commands": {
+      "dry_clean": "0x01",
+      "wet_clean": "0x02",
+      "stop_actuators": "0x03",
+      "emergency_halt": "0xFF",
+      "ping": "0x00"
+    },
+    "interrupts": {
+      "0xE1": { "event": "estop", "reason": "limit_switch_hit" },
+      "0xE2": { "event": "estop", "reason": "motor_stall" },
+      "0xE3": { "event": "warning", "reason": "overheat_warning" },
+      "0xD0": { "event": "clean_complete" }
+    }
+  },
+  "mqtt": {
+    "broker_host": "localhost",
+    "broker_port": 1883
+  },
+  "camera": {
+    "source_type": "sim_socket",
+    "sim_socket_path": "/tmp/test_solar_cam.sock"
+  },
+  "vision": {
+    "model_path": "models/best_nano_int8.onnx",
+    "enable_gatekeeper": true,
+    "gatekeeper_model_path": "models/mobilenet_binary_int8.onnx",
+    "gatekeeper_threshold": 0.25,
+    "resize_mode": "stretch",
+    "require_stage2_detections": false,
+    "debounce_frames": 3,
+    "confidence_threshold": 0.20,
+    "class_map": {
+      "0": { "name": "debris", "action": "dry_clean" },
+      "1": { "name": "dirt",   "action": "wet_clean" }
+    }
+  }
+}

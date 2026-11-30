@@ -59,7 +59,7 @@ cmake -S . -B build
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
-*(52 / 52 Catch2 unit tests pass 100%).*
+*(58 / 58 Catch2 unit tests pass 100%).*
 
 ### 2. Run with Interactive Console (Mock Mode)
 ```bash

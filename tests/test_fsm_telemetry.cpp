@@ -47,14 +47,20 @@ TEST_CASE("FSM state transitions publish telemetry to INetworkClient", "[fsm][te
         sse::events::EvDebrisDetected debrisEv;
         debrisEv.sectorId = 0;
         debrisEv.debrisType = sse::events::DebrisType::BirdDropping;
-        debrisEv.confidence = 92.5f;
+        debrisEv.confidence = 0.925f;
         debrisEv.cameraCaptureMs = 28.0f;
         debrisEv.inferenceTimeMs = 105.0f;
+        debrisEv.targetNozzleId = 2;
+        debrisEv.physicalXmm = 80.0f;
+        debrisEv.physicalYmm = 900.0f;
+        debrisEv.actuationDelayMs = 800;
 
         sse::core::EdgeStateMachine::dispatch(debrisEv);
 
         CHECK(net.detectionCallCount() == 1);
         CHECK(net.lastDetectionType() == "bird_dropping");
+        CHECK(net.lastDetectionNozzleId() == 2);
+        CHECK(net.lastDetectionDelayMs() == 800);
         CHECK(net.lastStatusState() == "WetClean");
         CHECK(net.lastStatusSector() == 0);
     }
@@ -69,6 +75,7 @@ TEST_CASE("FSM state transitions publish telemetry to INetworkClient", "[fsm][te
         CHECK(net.lastStatusSector() == 1);
 
         sse::core::EdgeStateMachine::dispatch(sse::events::EvSectorClear{{}, 1}); // Complete cycle
+        CHECK(net.cleanResultCallCount() == 2);
         CHECK(net.cycleSummaryCallCount() == 1);
         CHECK(net.lastCycleSectors() == 2);
         CHECK(net.lastStatusState() == "Idle");

@@ -55,11 +55,11 @@ bool V4L2CameraPipeline::openDevice() {
         return false;
     }
 
-    // Try format negotiation: first RGB24, then YUYV, then MJPEG
+    // Try uncompressed decoded pixel formats only (RGB24, YUYV).
+    // MJPEG is intentionally excluded until a JPEG decoder is linked.
     const uint32_t preferredFormats[] = {
         V4L2_PIX_FMT_RGB24,
-        V4L2_PIX_FMT_YUYV,
-        V4L2_PIX_FMT_MJPEG
+        V4L2_PIX_FMT_YUYV
     };
 
     bool formatSet = false;
@@ -76,9 +76,14 @@ bool V4L2CameraPipeline::openDevice() {
             activePixelFormat_ = fmt.fmt.pix.pixelformat;
             width_ = fmt.fmt.pix.width;
             height_ = fmt.fmt.pix.height;
+            const uint32_t bpp = (activePixelFormat_ == V4L2_PIX_FMT_RGB24) ? 3U : 2U;
+            bytesPerLine_ = (fmt.fmt.pix.bytesperline >= static_cast<uint32_t>(width_) * bpp)
+                                ? fmt.fmt.pix.bytesperline
+                                : static_cast<uint32_t>(width_) * bpp;
             formatSet = true;
             util::Logger::Info("V4L2", "Negotiated format: " + std::to_string(width_) + "x" +
-                               std::to_string(height_) + " fourcc=" + std::to_string(activePixelFormat_));
+                               std::to_string(height_) + " stride=" + std::to_string(bytesPerLine_) +
+                               " fourcc=" + std::to_string(activePixelFormat_));
             break;
         }
     }
@@ -143,7 +148,7 @@ bool V4L2CameraPipeline::startStreaming() {
 
         buffers_[i].length = buf.length;
         buffers_[i].start = ::mmap(nullptr, buf.length,
-                                   PROT_READ | PROT_WRITE,
+                                   PROT_READ,
                                    MAP_SHARED,
                                    deviceFd_, buf.m.offset);
 
@@ -178,15 +183,30 @@ bool V4L2CameraPipeline::grabFrame(CameraFrame& outFrame, int timeoutMs) {
         return false;
     }
 
-    fd_set fds;
-    FD_ZERO(&fds);
-    FD_SET(deviceFd_, &fds);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
+    int ret = 0;
+    while (true) {
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(deviceFd_, &fds);
 
-    struct timeval tv;
-    tv.tv_sec = timeoutMs / 1000;
-    tv.tv_usec = (timeoutMs % 1000) * 1000;
+        const auto remainingMs = std::max<long long>(
+            0, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count());
+        struct timeval tv;
+        tv.tv_sec = static_cast<time_t>(remainingMs / 1000);
+        tv.tv_usec = static_cast<suseconds_t>((remainingMs % 1000) * 1000);
 
-    int ret = ::select(deviceFd_ + 1, &fds, nullptr, nullptr, &tv);
+        ret = ::select(deviceFd_ + 1, &fds, nullptr, nullptr, &tv);
+        if (ret < 0 && errno == EINTR) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                ret = 0;
+                break;
+            }
+            continue;
+        }
+        break;
+    }
+
     if (ret <= 0) {
         if (ret == 0) {
             util::Logger::Warn("V4L2", "Frame grab timeout (" + std::to_string(timeoutMs) + " ms) on " + devicePath_);
@@ -209,12 +229,22 @@ bool V4L2CameraPipeline::grabFrame(CameraFrame& outFrame, int timeoutMs) {
         return false;
     }
 
+    if (buf.index >= buffers_.size() || !buffers_[buf.index].start ||
+        buf.bytesused > buffers_[buf.index].length) {
+        util::Logger::Error("V4L2", "Invalid V4L2 buffer index or bytesused");
+        if (buf.index < buffers_.size()) {
+            ::ioctl(deviceFd_, VIDIOC_QBUF, &buf);
+        }
+        return false;
+    }
+
     auto now = std::chrono::steady_clock::now();
     uint64_t nowUs = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
 
     outFrame.width = width_;
     outFrame.height = height_;
     outFrame.channels = (activePixelFormat_ == V4L2_PIX_FMT_RGB24) ? 3 : 2;
+    outFrame.strideBytes = static_cast<int>(bytesPerLine_);
     outFrame.pixelFormat = activePixelFormat_;
     outFrame.timestampUs = nowUs;
 

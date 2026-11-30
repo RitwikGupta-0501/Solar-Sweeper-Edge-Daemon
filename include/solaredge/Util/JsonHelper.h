@@ -34,20 +34,38 @@ public:
     }
 
     // Helper to parse hex strings like "0x01", "0xFF", or integer values into uint8_t
-    static uint8_t ParseByte(const nlohmann::json& val, uint8_t defaultVal = 0) {
+    static bool TryParseByte(const nlohmann::json& val, uint8_t& out) {
         if (val.is_number_integer() || val.is_number_unsigned()) {
-            return static_cast<uint8_t>(val.get<unsigned int>() & 0xFF);
+            const auto num = val.get<long long>();
+            if (num < 0 || num > 255) {
+                return false;
+            }
+            out = static_cast<uint8_t>(num);
+            return true;
         }
         if (val.is_string()) {
             const std::string s = val.get<std::string>();
+            if (s.empty()) {
+                return false;
+            }
             try {
-                unsigned long parsed = std::stoul(s, nullptr, 0); // handles "0x..", "0..", and decimal
-                return static_cast<uint8_t>(parsed & 0xFF);
+                size_t idx = 0;
+                unsigned long parsed = std::stoul(s, &idx, 0); // handles "0x..", "0..", and decimal
+                if (idx != s.size() || parsed > 255) {
+                    return false;
+                }
+                out = static_cast<uint8_t>(parsed);
+                return true;
             } catch (...) {
-                return defaultVal;
+                return false;
             }
         }
-        return defaultVal;
+        return false;
+    }
+
+    static uint8_t ParseByte(const nlohmann::json& val, uint8_t defaultVal = 0) {
+        uint8_t out = defaultVal;
+        return TryParseByte(val, out) ? out : defaultVal;
     }
 };
 

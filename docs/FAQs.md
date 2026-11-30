@@ -34,7 +34,7 @@ graph LR
 > *My job was to build a multi-threaded C++ system where these three jobs run independently and never block each other."*
 
 #### **2. How It Works (60 seconds)**
-*(Show Slide with your Architecture Diagram from [ARCHITECTURE.md](file:///mnt/data/Backups/Documents/Capstone/codebase/docs/ARCHITECTURE.md))*
+*(Show Slide with your Architecture Diagram from [ARCHITECTURE.md](ARCHITECTURE.md))*
 > *"To solve this, I split the software into **three independent worker threads** and a **central State Machine** connected by a fast event queue:*
 > 
 > * *The **Network Worker** listens to cloud commands from FastAPI.*

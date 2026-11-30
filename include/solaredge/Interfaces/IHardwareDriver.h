@@ -2,6 +2,14 @@
 
 namespace sse::iface {
 
+struct CleanCommand {
+    int sectorId = 0;
+    int targetNozzleId = -1;
+    float physicalXmm = 0.0f;
+    float physicalYmm = 0.0f;
+    int actuationDelayMs = 0;
+};
+
 // Boundary between the FSM and the actuator layer. Phase 1 talks only to
 // MockHardwareDriver; Phase 2's SerialHardwareDriver implements the exact
 // same shape against the real Arduino byte protocol, so the FSM/event loop
@@ -14,8 +22,8 @@ public:
     // via EvBootHardwareReady or EvBootHardwareFailed on the shared queue.
     virtual void requestSelfTest() = 0;
 
-    virtual void beginDryClean(int sectorId) = 0;
-    virtual void beginWetClean(int sectorId) = 0;
+    virtual void beginDryClean(const CleanCommand& cmd) = 0;
+    virtual void beginWetClean(const CleanCommand& cmd) = 0;
 
     // Idempotent: safe to call repeatedly, including when already stopped.
     virtual void stopActuators() = 0;

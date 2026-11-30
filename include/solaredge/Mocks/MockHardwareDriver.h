@@ -24,8 +24,8 @@ public:
     ~MockHardwareDriver() override;
 
     void requestSelfTest() override;
-    void beginDryClean(int sectorId) override;
-    void beginWetClean(int sectorId) override;
+    void beginDryClean(const iface::CleanCommand& cmd) override;
+    void beginWetClean(const iface::CleanCommand& cmd) override;
     void stopActuators() override;
     void emergencyHalt() override;
     void shutdown() override;
@@ -34,6 +34,8 @@ public:
     // and only then pushes EvEmergencyStop, mirroring the exact two-step
     // contract a real interrupt handler must follow.
     void triggerSyntheticEstop(std::string reason);
+
+    iface::CleanCommand lastCleanCommand() const;
 
 private:
     enum class PendingAction { None, SelfTest, DryClean, WetClean };
@@ -46,10 +48,11 @@ private:
     std::thread worker_;
     std::atomic<bool> running_{false};
 
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable cv_;
     PendingAction pendingAction_ = PendingAction::None;
     int pendingSectorId_ = -1;
+    iface::CleanCommand lastCleanCommand_{};
 };
 
 } // namespace sse::mocks

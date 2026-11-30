@@ -6,7 +6,11 @@
     "total_sectors": 6,
     "queue_capacity_hint": 1024,
     "boot_timeout_ms": 5000,
-    "boot_max_retries": 3
+    "boot_max_retries": 3,
+    "operation_mode": "sector_stepped",
+    "inspection_timeout_ms": 5000,
+    "sweep_dedup_distance_mm": 150.0,
+    "sweep_dedup_cooldown_ms": 1500
   },
   "mock": {
     "enabled": true,
@@ -26,12 +30,14 @@
     "commands": {
       "dry_clean": "0x01",
       "wet_clean": "0x02",
+      "stop_actuators": "0x03",
       "emergency_halt": "0xFF",
       "ping": "0x00"
     },
     "interrupts": {
       "0xE1": { "event": "estop", "reason": "limit_switch_hit" },
       "0xE2": { "event": "estop", "reason": "motor_stall" },
+      "0xE3": { "event": "warning", "reason": "overheat_warning" },
       "0xD0": { "event": "clean_complete" },
       "0xA0": { "event": "ack_ping" },
       "0xA1": { "event": "ack" },
@@ -57,14 +63,23 @@
       "alert": "telemetry/alert"
     }
   },
+  "camera": {
+    "source_type": "v4l2",
+    "sim_socket_path": "/tmp/solar_sim_cam.sock"
+  },
   "vision": {
-    "model_path": "models/debris_detector.onnx",
+    "model_path": "models/best_nano_int8.onnx",
+    "enable_gatekeeper": true,
+    "gatekeeper_model_path": "models/mobilenet_binary_int8.onnx",
+    "gatekeeper_threshold": 0.20,
+    "resize_mode": "stretch",
+    "require_stage2_detections": true,
+    "debounce_frames": 1,
     "camera_index": 0,
-    "confidence_threshold": 0.65,
+    "confidence_threshold": 0.20,
     "class_map": {
-      "0": { "name": "dust",          "action": "dry_clean" },
-      "1": { "name": "leaf",          "action": "dry_clean" },
-      "2": { "name": "bird_dropping", "action": "wet_clean" }
+      "0": { "name": "debris", "action": "dry_clean" },
+      "1": { "name": "dirt",   "action": "wet_clean" }
     }
   }
 }

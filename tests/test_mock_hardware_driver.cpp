@@ -56,13 +56,19 @@ TEST_CASE("MockHardwareDriver reports EvCleanComplete for the sector it was told
     core::EventQueue queue;
     mocks::MockHardwareDriver hardware(queue, FastMockConfig());
 
-    hardware.beginDryClean(2);
+    sse::iface::CleanCommand cmd;
+    cmd.sectorId = 2;
+    cmd.targetNozzleId = 1;
+    cmd.actuationDelayMs = 250;
+    hardware.beginDryClean(cmd);
 
     core::EventVariant event;
     REQUIRE(queue.waitPop(event, 1s));
     const auto* clean = std::get_if<events::EvCleanComplete>(&event);
     REQUIRE(clean != nullptr);
     CHECK(clean->sectorId == 2);
+    CHECK(hardware.lastCleanCommand().targetNozzleId == 1);
+    CHECK(hardware.lastCleanCommand().actuationDelayMs == 250);
 
     hardware.shutdown();
 }

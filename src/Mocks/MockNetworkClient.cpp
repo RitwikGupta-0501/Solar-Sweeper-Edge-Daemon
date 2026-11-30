@@ -43,17 +43,38 @@ void MockNetworkClient::publishStatus(const std::string& state, int sector) {
     util::Logger::Debug("MockNetworkClient", "publishStatus: " + state + " (sector " + std::to_string(sector) + ")");
 }
 
-void MockNetworkClient::publishDetection(int sector, const std::string& type, float conf, float cameraMs, float infMs) {
+void MockNetworkClient::publishDetection(int sector, const std::string& type, float conf, float cameraMs, float infMs,
+                                         int targetNozzleId, float physicalXmm,
+                                         float physicalYmm, int actuationDelayMs) {
     (void)conf;
     (void)cameraMs;
     (void)infMs;
+    (void)targetNozzleId;
+    (void)physicalXmm;
+    (void)physicalYmm;
+    (void)actuationDelayMs;
     publishCallCount_.fetch_add(1, std::memory_order_relaxed);
     detectionCallCount_.fetch_add(1, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(inspectMutex_);
         lastDetectionType_ = type;
+        lastDetectionNozzleId_ = targetNozzleId;
+        lastDetectionDelayMs_ = actuationDelayMs;
     }
     util::Logger::Debug("MockNetworkClient", "publishDetection: " + type + " (sector " + std::to_string(sector) + ")");
+}
+
+void MockNetworkClient::publishCleanResult(int sectorId, bool debrisDetected, const std::string& debrisType,
+                                             float confidence, const std::string& actionTaken,
+                                             long long durationMs, bool success) {
+    (void)debrisDetected;
+    (void)confidence;
+    (void)durationMs;
+    (void)success;
+    publishCallCount_.fetch_add(1, std::memory_order_relaxed);
+    cleanResultCallCount_.fetch_add(1, std::memory_order_relaxed);
+    util::Logger::Debug("MockNetworkClient", "publishCleanResult: sector=" + std::to_string(sectorId) +
+                                                 " debris=" + debrisType + " action=" + actionTaken);
 }
 
 void MockNetworkClient::publishHealth(float cpuTemp, int ramMb) {
@@ -63,11 +84,15 @@ void MockNetworkClient::publishHealth(float cpuTemp, int ramMb) {
     util::Logger::Debug("MockNetworkClient", "publishHealth");
 }
 
-void MockNetworkClient::publishCycleSummary(float duration, float pumpUptime, int sectors, int bird, int dust, int leaf, float avgInf) {
+void MockNetworkClient::publishCycleSummary(float duration, float pumpUptime, int sectors,
+                                            int bird, int dust, int leaf,
+                                            int debrisCount, int dirtCount, float avgInf) {
     (void)pumpUptime;
     (void)bird;
     (void)dust;
     (void)leaf;
+    (void)debrisCount;
+    (void)dirtCount;
     (void)avgInf;
     publishCallCount_.fetch_add(1, std::memory_order_relaxed);
     cycleSummaryCallCount_.fetch_add(1, std::memory_order_relaxed);
@@ -127,6 +152,10 @@ int MockNetworkClient::detectionCallCount() const {
     return detectionCallCount_.load();
 }
 
+int MockNetworkClient::cleanResultCallCount() const {
+    return cleanResultCallCount_.load();
+}
+
 int MockNetworkClient::alertCallCount() const {
     return alertCallCount_.load();
 }
@@ -163,6 +192,16 @@ std::string MockNetworkClient::lastAlertReason() const {
 std::string MockNetworkClient::lastDetectionType() const {
     std::lock_guard<std::mutex> lock(inspectMutex_);
     return lastDetectionType_;
+}
+
+int MockNetworkClient::lastDetectionNozzleId() const {
+    std::lock_guard<std::mutex> lock(inspectMutex_);
+    return lastDetectionNozzleId_;
+}
+
+int MockNetworkClient::lastDetectionDelayMs() const {
+    std::lock_guard<std::mutex> lock(inspectMutex_);
+    return lastDetectionDelayMs_;
 }
 
 float MockNetworkClient::lastCycleDuration() const {
