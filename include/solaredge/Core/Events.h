@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 #include <tinyfsm.hpp>
@@ -38,6 +39,8 @@ inline DebrisType DebrisTypeFromName(const std::string& name) {
 
 struct EvStart : tinyfsm::Event {
     int startSector = 0;
+    std::string commandId;
+    std::string runId;
 };
 
 struct EvDebrisDetected : tinyfsm::Event {
@@ -51,6 +54,7 @@ struct EvDebrisDetected : tinyfsm::Event {
     float physicalYmm = 0.0f;
     int actuationDelayMs = 0;
     std::string action;
+    uint64_t frameId = 0;
 };
 
 struct EvSectorClear : tinyfsm::Event {
@@ -63,9 +67,14 @@ struct EvCleanComplete : tinyfsm::Event {
 
 struct EvEmergencyStop : tinyfsm::Event {
     std::string reason;
+    std::string commandId;
+    std::string runId;
 };
 
-struct EvEmergencyCleared : tinyfsm::Event {};
+struct EvEmergencyCleared : tinyfsm::Event {
+    std::string commandId;
+    std::string runId;
+};
 
 struct EvNetworkLost : tinyfsm::Event {};
 struct EvNetworkRestored : tinyfsm::Event {};

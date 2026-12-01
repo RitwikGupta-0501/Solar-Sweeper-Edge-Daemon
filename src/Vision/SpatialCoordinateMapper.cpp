@@ -9,19 +9,35 @@ namespace sse::vision {
 SpatialCoordinateMapper::SpatialCoordinateMapper(int cameraWidth, int cameraHeight,
                                                  float panelHeightM, float lookAheadM,
                                                  int totalNozzles, float gantrySpeedMps,
-                                                 std::unordered_map<int, config::VisionClassDef> classMap)
+                                                 std::unordered_map<int, config::VisionClassDef> classMap,
+                                                 std::string mappingMode,
+                                                 float fovXMm, float fovYMm,
+                                                 float bridgeHalfWidthMm)
     : cameraWidth_(cameraWidth > 0 ? cameraWidth : 1920),
       cameraHeight_(cameraHeight > 0 ? cameraHeight : 1080),
       panelHeightM_(panelHeightM > 0.0f ? panelHeightM : 1.60f),
       lookAheadM_(lookAheadM > 0.0f ? lookAheadM : 0.20f),
       totalNozzles_(totalNozzles > 0 ? totalNozzles : 4),
       gantrySpeedMps_(gantrySpeedMps > 0.0f ? gantrySpeedMps : 0.15f),
-      classMap_(std::move(classMap)) {
+      classMap_(std::move(classMap)),
+      mappingMode_(std::move(mappingMode)),
+      fovXMm_(fovXMm > 0.0f ? fovXMm : 1428.7f),
+      fovYMm_(fovYMm > 0.0f ? fovYMm : 822.5f),
+      bridgeHalfWidthMm_(bridgeHalfWidthMm >= 0.0f ? bridgeHalfWidthMm : 70.0f) {
     if (classMap_.empty()) {
         classMap_[0] = {"dust", "dry_clean"};
         classMap_[1] = {"leaf", "dry_clean"};
         classMap_[2] = {"bird_dropping", "wet_clean"};
     }
+}
+
+void SpatialCoordinateMapper::setBridgePositionMm(float bridgeXmm) {
+    hasBridgePos_ = true;
+    bridgeXmm_ = bridgeXmm;
+}
+
+void SpatialCoordinateMapper::clearBridgePosition() {
+    hasBridgePos_ = false;
 }
 
 BoundingBox SpatialCoordinateMapper::invertLetterbox(const BoundingBox& netBox,
@@ -79,6 +95,38 @@ Detection SpatialCoordinateMapper::mapToPhysical(const BoundingBox& netBox,
 
     const float centerX = (det.box.x1 + det.box.x2) * 0.5f;
     const float centerY = (det.box.y1 + det.box.y2) * 0.5f;
+
+    if (mappingMode_ == "overhead_ec01") {
+        // Overhead EC01 camera: image X -> world X_mm, image Y -> world Y_mm
+        const float xMinWorld = 750.0f - fovXMm_ * 0.5f;
+        const float yMinWorld = -fovYMm_ * 0.5f;
+        det.physicalXmm = xMinWorld + (centerX / static_cast<float>(cameraWidth_)) * fovXMm_;
+        det.physicalYmm = yMinWorld + (centerY / static_cast<float>(cameraHeight_)) * fovYMm_;
+
+        // EC01 panel ROI: X in [150, 1350], Y in [-315, +315]
+        constexpr float kPanelMinX = 150.0f;
+        constexpr float kPanelMaxX = 1350.0f;
+        constexpr float kPanelMinY = -315.0f;
+        constexpr float kPanelMaxY = 315.0f;
+
+        if (det.physicalXmm < kPanelMinX || det.physicalXmm > kPanelMaxX ||
+            det.physicalYmm < kPanelMinY || det.physicalYmm > kPanelMaxY) {
+            det.outOfRoi = true;
+            det.action = "none";
+        }
+
+        if (hasBridgePos_ && std::abs(det.physicalXmm - bridgeXmm_) < bridgeHalfWidthMm_) {
+            det.occluded = true;
+            det.action = "none";
+        }
+
+        // Assign EC01 Zones A/B/C (0/1/2) across Y in [-315, +315]
+        const float zoneSpan = (kPanelMaxY - kPanelMinY) / static_cast<float>(std::max(1, totalNozzles_));
+        int zoneId = static_cast<int>((det.physicalYmm - kPanelMinY) / zoneSpan);
+        zoneId = std::max(0, std::min(zoneId, totalNozzles_ - 1));
+        det.targetNozzleId = zoneId;
+        return det;
+    }
 
     // Transverse Y coordinate across panel height (in mm)
     const float panelHeightMm = panelHeightM_ * 1000.0f;

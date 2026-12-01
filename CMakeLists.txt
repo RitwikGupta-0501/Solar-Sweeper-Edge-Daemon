@@ -102,6 +102,7 @@ add_library(daemon_core STATIC
   src/Core/StateMachine.cpp
   src/Config/Config.cpp
   src/Hardware/SerialHardwareDriver.cpp
+  src/Hardware/PicoCobsHardwareDriver.cpp
   src/Network/TelemetryCache.cpp
   src/Mocks/MockNetworkClient.cpp
   src/Mocks/MockHardwareDriver.cpp
@@ -151,6 +152,15 @@ if(BUILD_BENCHMARKS)
   target_compile_options(solar_edge_bench PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(solar_edge_bench PRIVATE daemon_core)
   set_target_properties(solar_edge_bench PROPERTIES
+    BUILD_RPATH "${ORT_ROOT}/lib"
+    INSTALL_RPATH "$ORIGIN/../lib"
+    BUILD_WITH_INSTALL_RPATH OFF
+  )
+
+  add_executable(bench_sim_socket_throughput benchmarks/bench_sim_socket_throughput.cpp)
+  target_compile_options(bench_sim_socket_throughput PRIVATE -Wall -Wextra -Wpedantic)
+  target_link_libraries(bench_sim_socket_throughput PRIVATE daemon_core)
+  set_target_properties(bench_sim_socket_throughput PROPERTIES
     BUILD_RPATH "${ORT_ROOT}/lib"
     INSTALL_RPATH "$ORIGIN/../lib"
     BUILD_WITH_INSTALL_RPATH OFF

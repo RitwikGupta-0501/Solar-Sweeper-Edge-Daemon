@@ -1,5 +1,6 @@
 #include "solaredge/Config/Config.h"
 
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -157,6 +158,12 @@ SystemConfig ParseSystemConfig(const json& root) {
         throw ConfigError("system.sweep_dedup_cooldown_ms: must be >= 0");
     }
 
+    cfg.simulationMode = OptionalBool(section, "system", "simulation_mode", cfg.simulationMode);
+    cfg.timeScale = OptionalFloat(section, "system", "time_scale", cfg.timeScale);
+    if (cfg.timeScale <= 0.0f) {
+        throw ConfigError("system.time_scale: must be > 0");
+    }
+
     return cfg;
 }
 
@@ -267,9 +274,11 @@ SerialConfig ParseSerialConfig(const json& root) {
         throw ConfigError("serial.timeout_ms: must be > 0");
     }
     cfg.protocolMode = OptionalString(section, "serial", "protocol_mode", cfg.protocolMode);
-    if (cfg.protocolMode != "single_byte" && cfg.protocolMode != "ascii_line" && cfg.protocolMode != "framed_packet") {
-        throw ConfigError("serial.protocol_mode: expected 'single_byte', 'ascii_line', or 'framed_packet', got '" +
-                          cfg.protocolMode + "'");
+    if (cfg.protocolMode != "single_byte" && cfg.protocolMode != "ascii_line" &&
+        cfg.protocolMode != "framed_packet" && cfg.protocolMode != "pico_cobs") {
+        throw ConfigError(
+            "serial.protocol_mode: expected 'single_byte', 'ascii_line', 'framed_packet', or 'pico_cobs', got '" +
+            cfg.protocolMode + "'");
     }
 
     if (section.contains("commands")) {
@@ -399,6 +408,25 @@ VisionConfig ParseVisionConfig(const json& root) {
         throw ConfigError("vision.total_nozzles: must be >= 1");
     }
 
+    cfg.mappingMode = OptionalString(section, "vision", "mapping_mode", cfg.mappingMode);
+    if (cfg.mappingMode != "look_ahead" && cfg.mappingMode != "overhead_ec01") {
+        throw ConfigError("vision.mapping_mode: expected 'look_ahead' or 'overhead_ec01', got '" +
+                          cfg.mappingMode + "'");
+    }
+    cfg.maxFrameAgeMs = OptionalInt(section, "vision", "max_frame_age_ms", cfg.maxFrameAgeMs);
+    if (cfg.maxFrameAgeMs < 0) {
+        throw ConfigError("vision.max_frame_age_ms: must be >= 0");
+    }
+    cfg.fovXMm = OptionalFloat(section, "vision", "fov_x_mm", cfg.fovXMm);
+    cfg.fovYMm = OptionalFloat(section, "vision", "fov_y_mm", cfg.fovYMm);
+    if (cfg.fovXMm <= 0.0f || cfg.fovYMm <= 0.0f) {
+        throw ConfigError("vision: fov_x_mm and fov_y_mm must be > 0");
+    }
+    cfg.bridgeHalfWidthMm = OptionalFloat(section, "vision", "bridge_half_width_mm", cfg.bridgeHalfWidthMm);
+    if (cfg.bridgeHalfWidthMm < 0.0f) {
+        throw ConfigError("vision.bridge_half_width_mm: must be >= 0");
+    }
+
     if (section.contains("class_map")) {
         if (!section.at("class_map").is_object()) {
             throw ConfigError("vision.class_map: expected object");
@@ -456,6 +484,21 @@ Config Config::LoadFromFile(const std::string& path) {
     cfg.serial_ = ParseSerialConfig(root);
     cfg.camera_ = ParseCameraConfig(root);
     cfg.vision_ = ParseVisionConfig(root);
+
+    const char* simEnv = std::getenv("SIM_PROFILE");
+    const bool simProfileActive = cfg.system_.simulationMode || (simEnv != nullptr && std::string(simEnv) == "1");
+    if (simProfileActive) {
+        if (cfg.serial_.devicePath.rfind("/dev/tty", 0) == 0) {
+            throw ConfigError("Simulation mode forbids hardware serial.device_path: " + cfg.serial_.devicePath);
+        }
+        if (cfg.camera_.sourceType == "v4l2") {
+            throw ConfigError("Simulation mode forbids camera.source_type 'v4l2'");
+        }
+        if (cfg.vision_.cameraDevice.rfind("/dev/video", 0) == 0) {
+            throw ConfigError("Simulation mode forbids hardware vision.camera_device: " + cfg.vision_.cameraDevice);
+        }
+    }
+
     return cfg;
 }
 

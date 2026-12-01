@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace sse::iface {
@@ -29,6 +30,9 @@ public:
                                      int bird, int dust, int leaf,
                                      int debrisCount, int dirtCount, float avgInf) = 0;
     virtual void publishAlert(const std::string& severity, const std::string& code, const std::string& reason) = 0;
+
+    virtual void setCommandContext(const std::string& /*commandId*/, const std::string& /*runId*/) {}
+    virtual void setLastFrameId(uint64_t /*frameId*/) {}
 
     virtual bool isConnected() const = 0;
 

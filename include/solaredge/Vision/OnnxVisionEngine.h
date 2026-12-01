@@ -43,6 +43,7 @@ public:
 
     void initialize() override;
     void requestInference(int sectorId) override;
+    void setBridgePositionMm(float bridgeXmm) override;
     void shutdown() override;
 
     // Fails closed: returns false if ONNX Runtime session is uninitialized or inference fails.
@@ -135,6 +136,8 @@ private:
     std::condition_variable cv_;
     std::atomic<bool> running_{false};
     std::atomic<bool> initialized_{false};
+    std::atomic<bool> hasBridgePos_{false};
+    std::atomic<float> bridgeXmm_{0.0f};
 
     enum class TaskType { None, Initialize, Inference };
     struct Task {

@@ -33,6 +33,12 @@ public:
     // release/park hardware explicitly.
     virtual void emergencyHalt() = 0;
 
+    // Optional bridge position feedback (in mm) for overhead occlusion masking.
+    virtual bool getBridgePositionMm(float& outMm) const {
+        (void)outMm;
+        return false;
+    }
+
     // Joins any internal worker thread. Must be safe to call from the
     // destructor path.
     virtual void shutdown() = 0;
