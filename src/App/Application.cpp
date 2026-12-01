@@ -14,6 +14,7 @@
 #include "solaredge/Core/Events.h"
 #include "solaredge/Core/ShutdownFlag.h"
 #include "solaredge/Core/States.h"
+#include "solaredge/Hardware/PicoCobsHardwareDriver.h"
 #include "solaredge/Hardware/SerialHardwareDriver.h"
 #include "solaredge/Mocks/MockHardwareDriver.h"
 #include "solaredge/Mocks/MockNetworkClient.h"
@@ -47,8 +48,11 @@ Application::Application(config::Config config, bool enableConsole)
       hardware_((config_.mock().enabled && config_.mock().hardwareDriver)
                     ? static_cast<std::unique_ptr<iface::IHardwareDriver>>(
                           std::make_unique<mocks::MockHardwareDriver>(queue_, config_.mock()))
-                    : static_cast<std::unique_ptr<iface::IHardwareDriver>>(
-                          std::make_unique<hw::SerialHardwareDriver>(queue_, config_.serial()))),
+                    : (config_.serial().protocolMode == "pico_cobs")
+                          ? static_cast<std::unique_ptr<iface::IHardwareDriver>>(
+                                std::make_unique<hw::PicoCobsHardwareDriver>(queue_, config_.serial()))
+                          : static_cast<std::unique_ptr<iface::IHardwareDriver>>(
+                                std::make_unique<hw::SerialHardwareDriver>(queue_, config_.serial()))),
       network_((config_.mock().enabled && config_.mock().networkClient)
                    ? static_cast<std::unique_ptr<iface::INetworkClient>>(
                          std::make_unique<mocks::MockNetworkClient>(queue_, config_.mock()))
@@ -110,7 +114,8 @@ int Application::run() {
                                        config_.system().inspectionTimeoutMs,
                                        config_.system().operationMode,
                                        config_.system().sweepDedupDistanceMm,
-                                       config_.system().sweepDedupCooldownMs);
+                                       config_.system().sweepDedupCooldownMs,
+                                       config_.system().timeScale);
     core::EdgeStateMachine::start();
 
     if (enableConsole_) {
@@ -118,6 +123,8 @@ int Application::run() {
         consoleThread_ = std::thread(&Application::ConsoleLoop, this);
     }
 
+    const float timeScale = (config_.system().timeScale > 0.1f) ? config_.system().timeScale : 1.0f;
+    const long long tickIntervalMs = std::max(10LL, static_cast<long long>(250.0f / timeScale));
     auto lastTick = std::chrono::steady_clock::now();
     while (!core::g_shutdownRequested.load(std::memory_order_relaxed)) {
         core::EventVariant event;
@@ -125,7 +132,7 @@ int Application::run() {
             core::DispatchToFsm(event);
         }
         const auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTick).count() >= 250) {
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTick).count() >= tickIntervalMs) {
             lastTick = now;
             core::EdgeStateMachine::dispatch(events::EvTick{});
         }

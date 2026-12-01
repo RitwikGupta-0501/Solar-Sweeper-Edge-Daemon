@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <unordered_map>
 
 #include "solaredge/Config/Config.h"
@@ -12,7 +13,13 @@ public:
     SpatialCoordinateMapper(int cameraWidth = 1920, int cameraHeight = 1080,
                             float panelHeightM = 1.60f, float lookAheadM = 0.20f,
                             int totalNozzles = 4, float gantrySpeedMps = 0.15f,
-                            std::unordered_map<int, config::VisionClassDef> classMap = {});
+                            std::unordered_map<int, config::VisionClassDef> classMap = {},
+                            std::string mappingMode = "look_ahead",
+                            float fovXMm = 1428.7f, float fovYMm = 822.5f,
+                            float bridgeHalfWidthMm = 70.0f);
+
+    void setBridgePositionMm(float bridgeXmm);
+    void clearBridgePosition();
 
     // Inverts network bounding box (letterbox padded) to native camera image coordinates
     BoundingBox invertLetterbox(const BoundingBox& netBox, const PreprocessingParams& prep) const;
@@ -35,6 +42,7 @@ public:
     float lookAheadM() const { return lookAheadM_; }
     int totalNozzles() const { return totalNozzles_; }
     float gantrySpeedMps() const { return gantrySpeedMps_; }
+    const std::string& mappingMode() const { return mappingMode_; }
 
 private:
     int cameraWidth_;
@@ -44,6 +52,12 @@ private:
     int totalNozzles_;
     float gantrySpeedMps_;
     std::unordered_map<int, config::VisionClassDef> classMap_;
+    std::string mappingMode_;
+    float fovXMm_;
+    float fovYMm_;
+    float bridgeHalfWidthMm_;
+    bool hasBridgePos_ = false;
+    float bridgeXmm_ = 0.0f;
 };
 
 } // namespace sse::vision

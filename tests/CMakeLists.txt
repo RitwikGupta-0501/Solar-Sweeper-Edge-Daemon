@@ -24,6 +24,11 @@ add_executable(solar_edge_tests
   test_camera_pipeline.cpp
   test_sim_camera_source.cpp
   test_fsm_continuous_sweep.cpp
+  test_pico_cobs_driver.cpp
+  test_sim_socket_v2.cpp
+  test_overhead_spatial_mapper.cpp
+  test_sim_profile_guard.cpp
+  test_mqtt_command_correlation.cpp
 )
 
 target_compile_options(solar_edge_tests PRIVATE -Wall -Wextra -Wpedantic)

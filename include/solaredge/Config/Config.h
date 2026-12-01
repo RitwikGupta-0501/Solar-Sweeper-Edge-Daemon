@@ -27,6 +27,8 @@ struct SystemConfig {
     int inspectionTimeoutMs = 5000;
     float sweepDedupDistanceMm = 150.0f;
     int sweepDedupCooldownMs = 1500;
+    bool simulationMode = false;
+    float timeScale = 1.0f;
 };
 
 struct MockConfig {
@@ -57,7 +59,7 @@ struct SerialConfig {
     std::string devicePath = "/dev/ttyACM0";
     int baudRate = 115200;
     int timeoutMs = 500;
-    std::string protocolMode = "single_byte"; // single_byte, framed_packet, ascii_line
+    std::string protocolMode = "single_byte"; // single_byte, framed_packet, ascii_line, pico_cobs
     SerialCommands commands;
     std::unordered_map<uint8_t, SerialInterruptDef> interrupts;
 };
@@ -113,6 +115,11 @@ struct VisionConfig {
     float lookAheadDistanceM = 0.20f;
     float panelHeightM = 1.60f;
     int totalNozzles = 4;
+    std::string mappingMode = "look_ahead"; // "look_ahead" | "overhead_ec01"
+    int maxFrameAgeMs = 500;
+    float fovXMm = 1428.7f;
+    float fovYMm = 822.5f;
+    float bridgeHalfWidthMm = 70.0f;
     std::unordered_map<int, VisionClassDef> classMap;
 };
 

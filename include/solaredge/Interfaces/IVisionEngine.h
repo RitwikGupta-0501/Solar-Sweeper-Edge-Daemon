@@ -28,6 +28,9 @@ public:
     // later via EvDebrisDetected or EvSectorClear on the shared queue.
     virtual void requestInference(int sectorId) = 0;
 
+    // Optional bridge position update (in mm) for overhead occlusion masking.
+    virtual void setBridgePositionMm(float /*bridgeXmm*/) {}
+
     virtual void shutdown() = 0;
 };
 

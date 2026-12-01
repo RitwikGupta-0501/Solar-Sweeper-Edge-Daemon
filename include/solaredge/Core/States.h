@@ -42,6 +42,7 @@ public:
         std::string operationMode = "sector_stepped";
         float sweepDedupDistanceMm = 150.0f;
         int sweepDedupCooldownMs = 1500;
+        float timeScale = 1.0f;
 
         bool hasLastSweepDetection = false;
         float lastSweepDetectionXmm = 0.0f;
@@ -87,7 +88,8 @@ public:
                            int inspectionTimeoutMs = 5000,
                            std::string operationMode = "sector_stepped",
                            float sweepDedupDistanceMm = 150.0f,
-                           int sweepDedupCooldownMs = 1500);
+                           int sweepDedupCooldownMs = 1500,
+                           float timeScale = 1.0f);
 
     static void ResetContextForTesting();
 
@@ -120,6 +122,16 @@ protected:
     void AdvanceSectorOrFinish();
     static void HandlePeriodicTelemetry(const char* stateName, int sector);
     static void PublishStateStatus(const char* stateName, int sector);
+    static long long ScaleMs(int ms) {
+        const float scale = (ctx.timeScale > 0.1f) ? ctx.timeScale : 1.0f;
+        return std::max(1LL, static_cast<long long>(static_cast<float>(ms) / scale));
+    }
+    static void SyncBridgePositionToVision() {
+        float bx = 0.0f;
+        if (ctx.hardware && ctx.vision && ctx.hardware->getBridgePositionMm(bx)) {
+            ctx.vision->setBridgePositionMm(bx);
+        }
+    }
 };
 
 class Boot_Init;
@@ -232,7 +244,7 @@ protected:
         const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    std::chrono::steady_clock::now() - ctx.cleanStartTime)
                                    .count();
-        if (elapsedMs >= ctx.cleanTimeoutMs) {
+        if (elapsedMs >= ScaleMs(ctx.cleanTimeoutMs)) {
             util::Logger::Error("FSM", "Cleaning timeout (" + std::to_string(ctx.cleanTimeoutMs) +
                                            "ms) in sector " + std::to_string(ctx.currentSectorIndex));
             ctx.lastFaultCode = "CLEAN_TIMEOUT";
@@ -320,7 +332,7 @@ public:
         const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    std::chrono::steady_clock::now() - ctx.bootAttemptStartTime)
                                    .count();
-        if (elapsedMs >= ctx.bootTimeoutMs) {
+        if (elapsedMs >= ScaleMs(ctx.bootTimeoutMs)) {
             std::string reason = "boot self-test timeout waiting for:";
             if (!ctx.hardwareReady) reason += " hardware";
             if (!ctx.visionReady) reason += " vision";
@@ -412,6 +424,7 @@ public:
         ctx.lastSectorAction = "none";
 
         PublishStateStatus("Inspection", ctx.currentSectorIndex);
+        SyncBridgePositionToVision();
         if (ctx.vision) {
             ctx.vision->requestInference(ctx.currentSectorIndex);
         }
@@ -454,6 +467,7 @@ public:
         ctx.pendingCleanCommand.actuationDelayMs = event.actuationDelayMs;
 
         if (ctx.network) {
+            ctx.network->setLastFrameId(event.frameId);
             ctx.network->publishDetection(sector, ctx.lastSectorDebrisType,
                                           event.confidence, event.cameraCaptureMs, event.inferenceTimeMs,
                                           event.targetNozzleId, event.physicalXmm, event.physicalYmm,
@@ -505,7 +519,7 @@ public:
             const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                        std::chrono::steady_clock::now() - ctx.inspectionStartTime)
                                        .count();
-            if (elapsedMs >= ctx.inspectionTimeoutMs) {
+            if (elapsedMs >= ScaleMs(ctx.inspectionTimeoutMs)) {
                 util::Logger::Error("FSM", "Inspection timeout (" + std::to_string(ctx.inspectionTimeoutMs) +
                                                "ms) in sector " + std::to_string(ctx.currentSectorIndex));
                 ctx.lastFaultCode = "INSPECTION_TIMEOUT";
@@ -527,6 +541,7 @@ public:
                                       std::to_string(ctx.currentSectorIndex));
         ctx.hasLastSweepDetection = false;
         PublishStateStatus("Sweeping", ctx.currentSectorIndex);
+        SyncBridgePositionToVision();
         if (ctx.vision) {
             ctx.vision->requestInference(ctx.currentSectorIndex);
         }
@@ -557,7 +572,7 @@ public:
             const float dx = event.physicalXmm - ctx.lastSweepDetectionXmm;
             const float dy = event.physicalYmm - ctx.lastSweepDetectionYmm;
             const float distMm = std::hypot(dx, dy);
-            if (elapsedMs < ctx.sweepDedupCooldownMs && distMm < ctx.sweepDedupDistanceMm) {
+            if (elapsedMs < ScaleMs(ctx.sweepDedupCooldownMs) && distMm < ctx.sweepDedupDistanceMm) {
                 isDuplicate = true;
             }
         }
@@ -584,6 +599,7 @@ public:
             ctx.lastSweepDetectionTime = now;
 
             if (ctx.network) {
+                ctx.network->setLastFrameId(event.frameId);
                 ctx.network->publishDetection(sector, events::DebrisTypeToString(event.debrisType),
                                               event.confidence, event.cameraCaptureMs, event.inferenceTimeMs,
                                               event.targetNozzleId, event.physicalXmm, event.physicalYmm,

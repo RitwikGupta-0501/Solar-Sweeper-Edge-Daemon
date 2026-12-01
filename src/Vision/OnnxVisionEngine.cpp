@@ -250,7 +250,9 @@ OnnxVisionEngine::OnnxVisionEngine(core::EventQueue& queue,
       mapper_(config.vision().imageWidth, config.vision().imageHeight,
               config.vision().panelHeightM, config.vision().lookAheadDistanceM,
               config.vision().totalNozzles, config.vision().gantrySpeedMps,
-              config.vision().classMap),
+              config.vision().classMap, config.vision().mappingMode,
+              config.vision().fovXMm, config.vision().fovYMm,
+              config.vision().bridgeHalfWidthMm),
       camera_(std::move(customCamera)) {
     running_.store(true);
     worker_ = std::thread(&OnnxVisionEngine::workerLoop, this);
@@ -270,6 +272,11 @@ void OnnxVisionEngine::requestInference(int sectorId) {
     std::lock_guard<std::mutex> lock(mutex_);
     taskQueue_.push_back({TaskType::Inference, sectorId});
     cv_.notify_one();
+}
+
+void OnnxVisionEngine::setBridgePositionMm(float bridgeXmm) {
+    bridgeXmm_.store(bridgeXmm, std::memory_order_relaxed);
+    hasBridgePos_.store(true, std::memory_order_release);
 }
 
 void OnnxVisionEngine::shutdown() {
@@ -523,7 +530,8 @@ void OnnxVisionEngine::doInitialize() {
                     config_.camera().simSocketPath,
                     config_.vision().imageWidth,
                     config_.vision().imageHeight,
-                    config_.vision().framerate
+                    config_.vision().framerate,
+                    config_.vision().maxFrameAgeMs
                 );
             } else {
                 camera_ = std::make_unique<V4L2CameraPipeline>(
@@ -574,12 +582,28 @@ void OnnxVisionEngine::doInference(int sectorId) {
 
     CameraFrame frame;
     auto t0 = std::chrono::steady_clock::now();
-    bool grabbed = camera_->grabFrame(frame, 1000);
+    bool grabbed = false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (!camera_->isStreaming()) {
+            camera_->closeDevice();
+            if (!camera_->openDevice() || !camera_->startStreaming()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                continue;
+            }
+        }
+        if (camera_->grabFrame(frame, 1000)) {
+            grabbed = true;
+            break;
+        }
+        util::Logger::Warn("OnnxVision", "Transient camera grabFrame timeout/disconnect (attempt " +
+                                             std::to_string(attempt + 1) + "/3), retrying");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
     auto t1 = std::chrono::steady_clock::now();
     float captureMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
 
     if (!grabbed) {
-        util::Logger::Error("OnnxVision", "Camera frame grab timed out for sector " + std::to_string(sectorId));
+        util::Logger::Error("OnnxVision", "Camera frame grab failed after retries for sector " + std::to_string(sectorId));
         camera_->closeDevice();
         queue_.push(events::EvVisionFault{{}, "Camera grabFrame timeout"});
         return;
@@ -606,6 +630,11 @@ void OnnxVisionEngine::processFrameAndDispatch(const CameraFrame& frame, int sec
                            std::to_string(stats.probContam) + ", inf=" + std::to_string(inferenceMs) + "ms)");
         return;
     }
+
+    detections.erase(
+        std::remove_if(detections.begin(), detections.end(),
+                       [](const Detection& d) { return d.outOfRoi || d.occluded; }),
+        detections.end());
 
     float bestConfidence = 0.0f;
     const Detection* winningDet = nullptr;
@@ -645,7 +674,8 @@ void OnnxVisionEngine::processFrameAndDispatch(const CameraFrame& frame, int sec
             winningDet->physicalXmm,
             winningDet->physicalYmm,
             actuationDelayMs,
-            winningDet->action
+            winningDet->action,
+            frame.frameId
         });
         util::Logger::Info("OnnxVision", "Sector " + std::to_string(sectorId) + ": detected " +
                            events::DebrisTypeToString(debrisType) + " (action=" +
@@ -668,7 +698,8 @@ void OnnxVisionEngine::processFrameAndDispatch(const CameraFrame& frame, int sec
             0.0f,
             0.0f,
             actuationDelayMs,
-            "dry_clean"
+            "dry_clean",
+            frame.frameId
         });
         util::Logger::Info("OnnxVision", "Sector " + std::to_string(sectorId) +
                            ": gatekeeper-only trigger (prob_contam=" + std::to_string(stats.probContam) +
@@ -696,6 +727,9 @@ bool OnnxVisionEngine::inferFrameWithStats(const CameraFrame& frame,
     }
 
     std::lock_guard<std::mutex> sessionLock(sessionMutex_);
+    if (hasBridgePos_.load(std::memory_order_acquire)) {
+        mapper_.setBridgePositionMm(bridgeXmm_.load(std::memory_order_relaxed));
+    }
     if (!ortSession_ || !memoryInfo_ || inputNames_.empty() || outputNames_.empty()) {
         return false;
     }

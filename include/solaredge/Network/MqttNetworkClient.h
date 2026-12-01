@@ -40,6 +40,9 @@ public:
                              int debrisCount, int dirtCount, float avgInf) override;
     void publishAlert(const std::string& severity, const std::string& code, const std::string& reason) override;
 
+    void setCommandContext(const std::string& commandId, const std::string& runId) override;
+    void setLastFrameId(uint64_t frameId) override { lastFrameId_.store(frameId, std::memory_order_relaxed); }
+
     bool isConnected() const override;
     void shutdown() override;
 
@@ -90,6 +93,11 @@ private:
     std::mutex drainMutex_;
     std::condition_variable drainCv_;
     bool drainRequested_{false};
+
+    std::mutex cmdCtxMutex_;
+    std::string activeCommandId_;
+    std::string activeRunId_;
+    std::atomic<uint64_t> lastFrameId_{0};
 };
 
 } // namespace sse::network

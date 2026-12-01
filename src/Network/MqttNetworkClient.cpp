@@ -295,8 +295,14 @@ void MqttNetworkClient::subscribeRoutes() {
         return;
     }
 
+    const std::string commandsTopic = buildTopic("commands");
+    bool commandsSubscribed = false;
+
     for (const auto& route : config_.mqtt().routes) {
         const std::string fullTopic = buildTopic(route.topic);
+        if (fullTopic == commandsTopic) {
+            commandsSubscribed = true;
+        }
         const int qos = (route.action == "ABORT") ? 2 : 1;
         MQTTAsync_responseOptions subOpts = MQTTAsync_responseOptions_initializer;
         int rc = MQTTAsync_subscribe(client_, fullTopic.c_str(), qos, &subOpts);
@@ -306,6 +312,17 @@ void MqttNetworkClient::subscribeRoutes() {
         } else {
             util::Logger::Info("MqttNetworkClient", "Subscribed to route: " + fullTopic + " (QoS " +
                                                         std::to_string(qos) + ")");
+        }
+    }
+
+    if (!commandsSubscribed) {
+        MQTTAsync_responseOptions subOpts = MQTTAsync_responseOptions_initializer;
+        int rc = MQTTAsync_subscribe(client_, commandsTopic.c_str(), 1, &subOpts);
+        if (rc != MQTTASYNC_SUCCESS) {
+            util::Logger::Error("MqttNetworkClient", "Failed to subscribe to commands topic '" + commandsTopic +
+                                                         "', rc=" + std::to_string(rc));
+        } else {
+            util::Logger::Info("MqttNetworkClient", "Subscribed to commands topic: " + commandsTopic + " (QoS 1)");
         }
     }
 }
@@ -393,16 +410,20 @@ int MqttNetworkClient::onMessageArrived(void* context, char* topicName, int topi
 }
 
 void MqttNetworkClient::handleInboundMessage(const std::string& topic, const std::string& payload) {
-    for (const auto& route : config_.mqtt().routes) {
-        if (topic == buildTopic(route.topic) || topic == route.topic) {
-            dispatchAction(route.action, payload);
-            return;
-        }
-    }
-
     if (topic == buildTopic("commands")) {
         handleInboundCommand(payload);
         return;
+    }
+
+    for (const auto& route : config_.mqtt().routes) {
+        if (topic == buildTopic(route.topic) || topic == route.topic) {
+            if (route.action == "COMMAND") {
+                handleInboundCommand(payload);
+            } else {
+                dispatchAction(route.action, payload);
+            }
+            return;
+        }
     }
 
     util::Logger::Warn("MqttNetworkClient", "Received message on unmapped topic: " + topic);
@@ -439,12 +460,34 @@ void MqttNetworkClient::dispatchAction(const std::string& action, const std::str
         }
     }
 
+    auto extractIdStr = [&](std::initializer_list<const char*> ptrs) -> std::string {
+        for (const char* p : ptrs) {
+            try {
+                const json::json_pointer jp(p);
+                if (j.contains(jp)) {
+                    const auto& val = j.at(jp);
+                    if (val.is_string()) return val.get<std::string>();
+                    if (val.is_number_unsigned()) return std::to_string(val.get<uint64_t>());
+                    if (val.is_number_integer()) return std::to_string(val.get<long long>());
+                }
+            } catch (...) {
+            }
+        }
+        return "";
+    };
+
+    const std::string commandId = extractIdStr({"/command_id", "/commandId", "/data/command_id"});
+    const std::string runId = extractIdStr({"/run_id", "/runId", "/data/run_id"});
+    if (!commandId.empty() || !runId.empty()) {
+        setCommandContext(commandId, runId);
+    }
+
     if (action == "START") {
         const int startSector = util::JsonHelper::ExtractField<int>(
             j, {"/start_sector", "/sector_id", "/sectorId", "/sector", "/data/start_sector"}, 0);
         util::Logger::Info("MqttNetworkClient", "Received cloud START (start_sector=" +
                                                     std::to_string(startSector) + ")");
-        queue_.push(events::EvStart{{}, startSector});
+        queue_.push(events::EvStart{{}, startSector, commandId, runId});
     } else if (action == "ABORT") {
         const std::string reason = util::JsonHelper::ExtractField<std::string>(
             j, {"/reason", "/data/reason", "/args/reason"}, "cloud_remote_halt");
@@ -453,13 +496,13 @@ void MqttNetworkClient::dispatchAction(const std::string& action, const std::str
         if (onEmergencyAbort_) {
             onEmergencyAbort_();
         }
-        queue_.push(events::EvEmergencyStop{{}, reason});
+        queue_.push(events::EvEmergencyStop{{}, reason, commandId, runId});
     } else if (action == "RESET") {
         const std::string clearReason = util::JsonHelper::ExtractField<std::string>(
             j, {"/clear_reason", "/reason", "/data/clear_reason"}, "cloud_reset");
         util::Logger::Info("MqttNetworkClient", "Received cloud RESET (" + clearReason + ")");
         // Do NOT clear g_estop_flag directly here; Boot_Init clears it only on valid Error -> Boot_Init recovery.
-        queue_.push(events::EvEmergencyCleared{});
+        queue_.push(events::EvEmergencyCleared{{}, commandId, runId});
     } else {
         util::Logger::Warn("MqttNetworkClient", "Unknown route action ignored: " + action);
     }
@@ -567,7 +610,24 @@ void MqttNetworkClient::publishJson(const std::string& topicSuffix, const std::s
     }
 }
 
+void MqttNetworkClient::setCommandContext(const std::string& commandId, const std::string& runId) {
+    std::lock_guard<std::mutex> lock(cmdCtxMutex_);
+    if (!commandId.empty()) {
+        activeCommandId_ = commandId;
+    }
+    if (!runId.empty()) {
+        activeRunId_ = runId;
+    }
+}
+
 void MqttNetworkClient::publishStatus(const std::string& state, int sector) {
+    std::string cmdId;
+    std::string runId;
+    {
+        std::lock_guard<std::mutex> lock(cmdCtxMutex_);
+        cmdId = activeCommandId_;
+        runId = activeRunId_;
+    }
     json j = {
         {"device_id", config_.mqtt().clientId},
         {"state", state},
@@ -579,6 +639,12 @@ void MqttNetworkClient::publishStatus(const std::string& state, int sector) {
         {"timestamp", formatIsoTimestampNow()},
         {"timestamp_ms", getTimestampMs()}
     };
+    if (!cmdId.empty()) {
+        j["command_id"] = cmdId;
+    }
+    if (!runId.empty()) {
+        j["run_id"] = runId;
+    }
     publishJson(resolveTelemetryTopic("status", "telemetry/status"), j.dump());
 }
 
@@ -596,6 +662,7 @@ void MqttNetworkClient::publishDetection(int sector, const std::string& type, fl
         {"physical_x_mm", physicalXmm},
         {"physical_y_mm", physicalYmm},
         {"actuation_delay_ms", actuationDelayMs},
+        {"frame_id", std::to_string(lastFrameId_.load(std::memory_order_relaxed))},
         {"profiling", {
             {"camera_capture_ms", cameraMs},
             {"inference_time_ms", infMs}
@@ -657,6 +724,13 @@ void MqttNetworkClient::publishCycleSummary(float duration, float pumpUptime, in
 }
 
 void MqttNetworkClient::publishAlert(const std::string& severity, const std::string& code, const std::string& reason) {
+    std::string cmdId;
+    std::string runId;
+    {
+        std::lock_guard<std::mutex> lock(cmdCtxMutex_);
+        cmdId = activeCommandId_;
+        runId = activeRunId_;
+    }
     json j = {
         {"device_id", config_.mqtt().clientId},
         {"alert_type", code},
@@ -665,6 +739,12 @@ void MqttNetworkClient::publishAlert(const std::string& severity, const std::str
         {"timestamp", formatIsoTimestampNow()},
         {"timestamp_ms", getTimestampMs()}
     };
+    if (!cmdId.empty()) {
+        j["command_id"] = cmdId;
+    }
+    if (!runId.empty()) {
+        j["run_id"] = runId;
+    }
     publishJson(resolveTelemetryTopic("alert", "telemetry/alert"), j.dump(), severity == "CRITICAL");
 }
 

@@ -29,6 +29,8 @@ struct Detection {
     float physicalXmm = 0.0f;
     float physicalYmm = 0.0f;
     int targetNozzleId = 0; // 0 to 3 (or configured total nozzles - 1)
+    bool outOfRoi = false;
+    bool occluded = false;
 };
 
 struct CameraFrame {
@@ -38,6 +40,10 @@ struct CameraFrame {
     int strideBytes = 0;
     uint32_t pixelFormat = 0; // V4L2 fourcc code (e.g. V4L2_PIX_FMT_YUYV, V4L2_PIX_FMT_RGB24)
     uint64_t timestampUs = 0;
+    uint64_t frameId = 0;
+    uint64_t simTimeNs = 0;
+    uint64_t captureMonotonicNs = 0;
+    uint32_t calibrationId = 0;
     std::vector<uint8_t> data;
 };
 

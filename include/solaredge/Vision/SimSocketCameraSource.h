@@ -14,10 +14,12 @@ namespace sse::vision {
 //   followed by payload_bytes_u32 bytes of RGB24 pixel data (width * height * 3).
 class SimSocketCameraSource : public ICameraSource {
 public:
-    static constexpr uint32_t kFrameMagic = 0x53494D46u;
+    static constexpr uint32_t kFrameMagic = 0x53494D46u;   // "SIMF" (v1, 24-byte header)
+    static constexpr uint32_t kFrameMagicV2 = 0x53494D32u; // "SIM2" (v2, 44-byte header)
 
     explicit SimSocketCameraSource(std::string socketPath = "/tmp/solar_sim_cam.sock",
-                                   int width = 1920, int height = 1080, int fps = 30);
+                                   int width = 1920, int height = 1080, int fps = 30,
+                                   int maxFrameAgeMs = 500);
     ~SimSocketCameraSource() override;
 
     bool openDevice() override;
@@ -34,11 +36,14 @@ public:
 
 private:
     bool readExactWithTimeout(uint8_t* dst, std::size_t len, int timeoutMs);
+    bool readOneFrame(CameraFrame& outFrame, int timeoutMs);
+    bool hasPendingData();
 
     std::string socketPath_;
     int width_;
     int height_;
     int fps_;
+    int maxFrameAgeMs_;
     int sockFd_ = -1;
     uint32_t activePixelFormat_ = 0;
     std::atomic<bool> streaming_{false};

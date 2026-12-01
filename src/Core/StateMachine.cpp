@@ -49,7 +49,8 @@ void EdgeStateMachine::SetContext(iface::IHardwareDriver* hardware, iface::INetw
                                    iface::IVisionEngine* vision, EventQueue* queue, int totalSectors,
                                    int bootMaxRetries, int bootTimeoutMs, int cleanTimeoutMs,
                                    int inspectionTimeoutMs, std::string operationMode,
-                                   float sweepDedupDistanceMm, int sweepDedupCooldownMs) {
+                                   float sweepDedupDistanceMm, int sweepDedupCooldownMs,
+                                   float timeScale) {
     ctx = Context{};
     ctx.hardware = hardware;
     ctx.network = network;
@@ -63,6 +64,7 @@ void EdgeStateMachine::SetContext(iface::IHardwareDriver* hardware, iface::INetw
     ctx.operationMode = std::move(operationMode);
     ctx.sweepDedupDistanceMm = sweepDedupDistanceMm;
     ctx.sweepDedupCooldownMs = sweepDedupCooldownMs;
+    ctx.timeScale = (timeScale > 0.1f) ? timeScale : 1.0f;
 }
 
 void EdgeStateMachine::ResetContextForTesting() {
@@ -77,17 +79,18 @@ void EdgeStateMachine::PublishStateStatus(const char* stateName, int sector) {
 }
 
 void EdgeStateMachine::HandlePeriodicTelemetry(const char* stateName, int sector) {
+    SyncBridgePositionToVision();
     if (!ctx.network) {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
     if (ctx.lastStatusHeartbeatTime == std::chrono::steady_clock::time_point{} ||
-        std::chrono::duration_cast<std::chrono::seconds>(now - ctx.lastStatusHeartbeatTime).count() >= 5) {
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - ctx.lastStatusHeartbeatTime).count() >= ScaleMs(5000)) {
         ctx.lastStatusHeartbeatTime = now;
         ctx.network->publishStatus(stateName, sector);
     }
     if (ctx.lastHealthTime == std::chrono::steady_clock::time_point{} ||
-        std::chrono::duration_cast<std::chrono::seconds>(now - ctx.lastHealthTime).count() >= 30) {
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - ctx.lastHealthTime).count() >= ScaleMs(30000)) {
         ctx.lastHealthTime = now;
         ctx.network->publishHealth(ReadCpuTempCelsius(), ReadUsedRamMb());
     }
